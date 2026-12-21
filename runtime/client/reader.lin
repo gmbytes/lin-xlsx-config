@@ -1,0 +1,81 @@
+//! Shared by generated packages. No Godot or file system dependencies.
+import std.hash
+import std.json
+import std.strings
+import core.mem
+
+struct Reader {
+    data: String
+    pos: I64 = 0
+    valid: Bool = true
+}
+
+def Reader {
+    fun Take(var self, n: I64) -> String {
+        if !self.valid || n < 0 || n > self.data.Len()-self.pos {
+            self.valid = false
+            return ""
+        }
+        self.pos += n
+        self.data.Slice(self.pos-n,self.pos)
+    }
+
+    fun Int(var self) -> I64 {
+        if !self.valid || self.data.Len()-self.pos < 8 { self.valid = false; return 0 }
+        var v = 0
+        for i in 0..8 { v |= (self.data.ByteAt(self.pos+i) as I64) << (8*i) }
+        self.pos += 8
+        v
+    }
+
+    fun Text(var self) -> String {
+        let length = self.Int()
+        let text = self.Take(length)
+        if !text.IsValidUtf8() { self.valid = false }
+        text
+    }
+
+    fun Boolean(var self) -> Bool {
+        let n = self.Int()
+        if n != 0 && n != 1 { self.valid = false }
+        n == 1
+    }
+
+    fun Decimal(var self) -> F64 {
+        let bits = self.Int()
+        let n = unsafe { mem.BitCast[F64,I64](bits) }
+        if n-n != 0.0 { self.valid = false }
+        n
+    }
+}
+
+fun Field(doc: ^json.JsonValue, key: String) -> String {
+    match *doc.Get(key) {
+        .Str(s) => s
+        _ => ""
+    }
+}
+
+fun Number(doc: ^json.JsonValue, key: String) -> I64 {
+    match *doc.Get(key) {
+        .Int(n) => n
+        _ => -1
+    }
+}
+
+fun CheckedFile(meta: ^json.JsonValue, data: String, id: String, schema: String) -> Bool {
+    data.Len() >= 77 && data.Len() <= 16777216 && data.Len() == Number(meta,"size") &&
+        Field(meta,"file") == id+".lcfg" && Field(meta,"schema") == schema &&
+        data.StartsWith("LCFG1"+schema) && hash.Sha256Hex(data) == Field(meta,"version")
+}
+
+// The exporter writes a compact, ordered envelope. Reject mismatched release labels.
+fun ValidRelease(catalog: String, release: String) -> Bool {
+    let prefix = "{\"release\":\""+release+"\","
+    if release.Len() != 64 || !catalog.StartsWith(prefix) || !catalog.EndsWith("}") || catalog.Len() <= prefix.Len()+1 { return false }
+    hash.Sha256Hex(catalog.Slice(prefix.Len(),catalog.Len()-1)) == release
+}
+
+pub fun Matches(tables: ^Tables, catalog: String) -> Bool {
+    ValidRelease(catalog,tables.release)
+}

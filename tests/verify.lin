@@ -1,0 +1,26 @@
+import cfg
+import std.fs
+
+pub fun Main() -> I64 {
+    let root = "bin/verify/cfg/data/"
+    let files: Map[String,String] = Map.New()
+    for id in cfg.Names() {
+        match fs.ReadText(root+id+".lcfg") {
+            .Ok(data) => { files.Set(id,data) }
+            .Err(_) => { return 1 }
+        }
+    }
+    if let .Ok(catalog) = fs.ReadText(root+"catalog.json") {
+        if let .Some(tables) = cfg.Load(catalog,files) {
+            for id in cfg.Names() {
+                files.Set(id,"bad")
+                if let .Some(_) = cfg.Load(catalog,files) { return 2 }
+                break
+            }
+            Println(tables.release)
+            return 0
+        }
+    }
+    Println("Generated reader rejected data")
+    1
+}

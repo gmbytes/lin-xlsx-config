@@ -1,0 +1,163 @@
+import std.fs
+import std.hash
+import std.os
+import std.json
+import std.strings
+
+fun Object(raw: String, file: String) -> ^json.JsonValue {
+    let compact = StringBuilder.New()
+    var quoted = false
+    var escaped = false
+    for i in 0..raw.Len() {
+        let c = raw.ByteAt(i)
+        if !quoted && c.IsAsciiSpace() { continue }
+        if c == 34 && !escaped { quoted = !quoted }
+        escaped = quoted && c == 92 && !escaped
+        compact.AppendByte(c)
+    }
+    let value = json.JsonValue.Parse(raw)
+    Check(raw.IsValidUtf8() && raw.Trim().StartsWith("{") && compact.Build() == value.Stringify(),file+" invalid JSON")
+    value
+}
+
+fun Setting(name: String, cfg: ^json.JsonValue, dir: String, root: String, fallback: String) -> String {
+    let option = os.Env(name.ToUpper())
+    if option != "" { return Resolve(root,option) }
+    let value = Field(cfg,name)
+    if value != "" { return Resolve(dir,value) }
+    Check(fallback != "","Use --"+name+" or set "+name+" in comm/export.json")
+    Resolve(root,fallback)
+}
+
+fun Move(from: String, to: String) -> Bool {
+    match fs.Rename(from,to) { .Ok(_) => true; .Err(_) => false }
+}
+
+fun Publish(out: Output, client: String, serverDir: String) {
+    let catalog = client+"/data/catalog.json"
+    let dest = serverDir+"/config.json"
+    let old = if fs.Exists(catalog) { Object(Read(catalog),catalog) } else { json.JsonValue.Parse("{}") }
+    if fs.Exists(catalog) { Check(Field(old,"target") == "client" && Field(old,"reader_hash") != "","Unexpected client catalog") }
+    if fs.Exists(dest) {
+        let doc = json.JsonValue.Parse(Read(dest))
+        Check(Field(doc,"shared_hash").Len() == 64 && doc.Get("format_version").Stringify() == "1","Refusing to replace unrelated "+dest)
+    }
+    let changed: List[String] = []
+    let content: Map[String,String] = Map.New()
+    let paths = out.files.Keys()
+    paths.Sort()
+    for path in paths {
+        if path == "data/catalog.json" { continue }
+        let file = client+"/"+path
+        let data = out.files.GetOr(path,"")
+        if fs.Exists(file) {
+            if Read(file) == data { continue }
+            let stem = Base(path).Split(".")[0]
+            let owned = path == "lin.toml" || path == "src/reader.lin" || path == "src/tables.lin" || Field(old.Get("tables").Get(stem),"file") == stem+".lcfg"
+            Check(fs.Exists(catalog) && owned,"Refusing to overwrite "+file)
+        }
+        changed.Push(file)
+        content.Set(file,data)
+    }
+    // Drop files for removed tables only if they were in the previous export.
+    if let .Obj(entries) = *old.Get("tables") {
+        for item in entries {
+            _ = Pascal(item.key)
+            Check(Field(item.val,"file") == item.key+".lcfg","Invalid previous catalog entry")
+            for path in ["src/"+item.key+".lin","data/"+item.key+".lcfg"] {
+                let file = client+"/"+path
+                if !out.files.Has(path) && fs.Exists(file) { changed.Push(file) }
+            }
+        }
+    }
+    if !fs.Exists(dest) || Read(dest) != out.serverJson {
+        changed.Push(dest)
+        content.Set(dest,out.serverJson)
+    }
+    let data = out.files.GetOr("data/catalog.json","")
+    if !fs.Exists(catalog) || Read(catalog) != data {
+        changed.Push(catalog)
+        content.Set(catalog,data)
+    }
+    // Prepare all destinations before writing the first temporary file.
+    let backups: Map[String,String] = Map.New()
+    for file in changed {
+        if fs.Exists(file) { backups.Set(file,Read(file)) }
+        _ = Io(fs.EnsureDir(Parent(file)))
+        Check(!fs.Exists(file+".lin-next"),"Pending export: "+file)
+    }
+    for file in changed {
+        if content.Has(file) {
+            let bytes = content.GetOr(file,"")
+            var ready = false
+            if let .Ok(_) = fs.WriteText(file+".lin-next",bytes) {
+                if let .Ok(raw) = fs.ReadText(file+".lin-next") { ready = raw == bytes }
+            }
+            if !ready {
+                for path in changed { if fs.Exists(path+".lin-next") { _ = fs.Remove(path+".lin-next") } }
+                Check(false,"Could not stage "+file)
+            }
+        }
+    }
+    var done = 0
+    for file in changed {
+        var ok = false
+        if content.Has(file) { ok = Move(file+".lin-next",file) } else {
+            if let .Ok(_) = fs.Remove(file) { ok = true }
+        }
+        if !ok {
+            for done > 0 {
+                done -= 1
+                let path = changed[done]
+                if backups.Has(path) { Write(path,backups.GetOr(path,"")) } else { _ = Io(fs.Remove(path)) }
+            }
+            for path in changed { if fs.Exists(path+".lin-next") { _ = Io(fs.Remove(path+".lin-next")) } }
+            Check(false,"Could not replace "+file+"; restored previous export")
+        }
+        done += 1
+    }
+    Println("Release "+out.release+" changed files "+done.ToString())
+}
+
+fun Verify(out: Output) {
+    let root = "bin/verify"
+    for path in out.files.Keys() { Write(root+"/cfg/"+path,out.files.GetOr(path,"")) }
+    for name in Io(fs.ListEntries(root+"/cfg/src")) {
+        if name.EndsWith(".lin") && !out.files.Has("src/"+name) { _ = Io(fs.Remove(root+"/cfg/src/"+name)) }
+    }
+    Write(root+"/lin.toml",Read("tests/lin.toml"))
+    Write(root+"/src/main.lin",Read("tests/verify.lin"))
+    let reader = Field(json.JsonValue.Parse(out.files.GetOr("data/catalog.json","")),"reader_hash")
+    let digest = hash.Sha256Hex(reader+Read("tests/lin.toml")+Read("tests/verify.lin"))
+    let probe = "bin/readers/"+digest+".exe"
+    if !fs.Exists(probe) {
+        _ = Io(fs.EnsureDir("bin/readers"))
+        _ = Run(os.Env("CONFIG_LIN"),["build",root,"-o",probe])
+    }
+    Check(Run(probe,[]).Trim() == out.release,"Stale or incorrect client reader")
+}
+
+fun Export() {
+    let root = Io(os.Cwd()).Replace("\\","/")
+    let settings = Resolve(root,Default(os.Env("CONFIG"),"../comm/export.json"))
+    Check(os.Env("CONFIG") == "" || fs.Exists(settings),"Missing "+settings)
+    let config = Object(if fs.Exists(settings) { Read(settings) } else { "{}" },settings)
+    let base = Parent(settings)
+    let dir = Setting("xlsx",config,base,root,"../comm/xlsx")
+    let game = Setting("client",config,base,root,"")
+    let client = game+"/bin/config"
+    let serverDir = Setting("server",config,base,root,"bin/server")
+    Println("XLSX "+dir+"\nClient "+client+"\nServer "+serverDir+"/config.json")
+    let a = client.ToLower()+"/"
+    let b = serverDir.ToLower()+"/"
+    let c = dir.ToLower()+"/"
+    Check(!a.StartsWith(b) && !b.StartsWith(a) && !c.StartsWith(a) && !c.StartsWith(b) && !a.StartsWith(c) && !b.StartsWith(c),"Overlapping input/output directories")
+    Check(fs.Exists(game+"/game.json"),"Missing "+game+"/game.json")
+    let manifest = json.JsonValue.Parse(Read(game+"/game.json"))
+    Check(manifest.Stringify().StartsWith("{"),"Invalid game.json")
+    if manifest.Get("config").Stringify() == "null" { Println("Note: enable config in game.json to load the tables") }
+    let tables = Load(dir,config.Get("tables"))
+    let out = Generate(tables)
+    Verify(out)
+    Publish(out,client,serverDir)
+}

@@ -1,0 +1,90 @@
+import std.fs
+import std.io
+import std.json
+import std.os
+import std.path
+import std.process
+import std.strings
+
+fun Check(ok: Bool, message: String) {
+    if !ok {
+        Println("ERROR " + message)
+        os.Exit(1)
+    }
+}
+
+fun Io[T](result: T ! io.IoError) -> T {
+    match result {
+        .Ok(value) => value
+        .Err(err) => {
+            Println("ERROR " + err.message)
+            os.Exit(1)
+        }
+    }
+}
+
+fun Read(file: String) -> String { Io(fs.ReadText(file)) }
+fun Parent(file: String) -> String { path.Path.New(file).Dir().ToString() }
+fun Base(file: String) -> String { path.Path.New(file).Base() }
+fun Write(file: String, bytes: String) {
+    _ = Io(fs.EnsureDir(Parent(file)))
+    _ = Io(fs.WriteText(file,bytes))
+}
+
+fun Resolve(dir: String, name: String) -> String {
+    let full = if path.Path.New(name).IsAbs() { name } else { dir + "/" + name }
+    let parts: List[String] = []
+    for part in full.Replace("\\","/").Split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            Check(parts.Len() > 1,"路径越界 " + full)
+            _ = parts.Pop()
+        } else { parts.Push(part) }
+    }
+    Check(parts.Len() > 1 && parts[0].EndsWith(":"),"请指定本地工程目录 " + full)
+    String.Join(parts,"/")
+}
+
+fun Run(tool: String, args: List[String]) -> String {
+    var cmd = process.Command.New(tool)
+    for arg in args { cmd.Arg(arg) }
+    let result = Io(cmd.Output())
+    Check(result.Success(),tool + " exit " + result.status.ToString()+" "+result.stderr+" "+result.stdout)
+    result.stdout
+}
+
+fun Quote(s: String) -> String { json.JsonValue.Str(s).Stringify() }
+fun Field(obj: ^json.JsonValue, name: String) -> String {
+    match *obj.Get(name) {
+        .Str(s) => s
+        _ => ""
+    }
+}
+
+fun Default(s: String, fallback: String) -> String { if s == "" { fallback } else { s } }
+
+fun Pascal(s: String) -> String {
+    var name = ""
+    for word in s.Split("_") {
+        Check(word.Len() > 0 && word.ByteAt(0).IsAsciiAlpha(),"Invalid Lin identifier " + s)
+        for i in 0..word.Len() { Check(word.ByteAt(i).IsAsciiAlnum(),"Invalid Lin identifier " + s) }
+        let token = if word == word.ToUpper() { word.ToLower() } else { word }
+        name += token.Slice(0,1).ToUpper() + token.Slice(1,token.Len())
+    }
+    name
+}
+
+fun Camel(s: String) -> String {
+    let name = Pascal(s)
+    name.Slice(0,1).ToLower() + name.Slice(1,name.Len())
+}
+
+fun Books(dir: String, files: List[String]) {
+    let entries = Io(fs.ListEntries(dir))
+    entries.Sort()
+    for name in entries {
+        if name.StartsWith("~$") || name.StartsWith(".") { continue }
+        let file = dir + "/" + name
+        if fs.IsDirectory(file) { Books(file,files) } else if name.ToLower().EndsWith(".xlsx") { files.Push(file) }
+    }
+}

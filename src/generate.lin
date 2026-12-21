@@ -1,0 +1,70 @@
+import std.strings
+import std.hash
+
+fun ClientFields(t: Table) -> List[FieldSpec] {
+    let fields: List[FieldSpec] = []
+    for f in t.fields { if f.group.Contains("c") { fields.Push(f) } }
+    fields
+}
+
+fun Schema(t: Table) -> String {
+    var spec = "LCFG1/"+t.id+"/"+t.rowType
+    for f in ClientFields(t) { spec += "|"+f.name+":"+f.spec }
+    hash.Sha256Hex(spec)
+}
+
+fun TableCode(t: Table) -> String {
+    let name = t.rowType
+    let index = name+"Table"
+    let pk = t.fields[0]
+    let keyType = LinType(pk.kind)
+    let fields = ClientFields(t)
+    var src = "//! Generated. Edit the workbook and export again.\npub struct "+name+" {\n"
+    for f in fields { src += "    pub let "+f.field+": "+LinType(f.kind)+"\n" }
+    src += "}\n\npub struct "+index+" {\n    rows: List["+name+"] = []\n    index: Map["+keyType+",I64] = Map.New()\n}\n\n"
+    src += "def "+index+" {\n    pub fun Count(self) -> I64 { self.rows.Len() }\n    pub fun Has(self, key: "+keyType+") -> Bool { self.index.Has(key) }\n"
+    src += "    pub fun Get(self, key: "+keyType+") -> ?"+name+" {\n        let i = self.index.GetOr(key,-1)\n        if i < 0 { return .None }\n        .Some(self.rows[i])\n    }\n"
+    src += "    pub fun All(self) -> List["+name+"] {\n        let copy: List["+name+"] = []\n        for row in self.rows { copy.Push(row) }\n        copy\n    }\n}\n\n"
+    src += "fun Decode"+name+"(data: String, table: "+index+") -> Bool {\n    var r = Reader{data:data;pos:69}\n    let count = r.Int()\n    if count < 0 || count > (data.Len()-77)/"+(8*fields.Len()).ToString()+" { return false }\n"
+    src += "    for i in 0..count {\n        let row = "+name+"{\n"
+    for f in fields {
+        let method = if f.kind == "int" { "Int" } else if f.kind == "string" { "Text" } else if f.kind == "bool" { "Boolean" } else { "Decimal" }
+        src += "            "+f.field+": r."+method+"()\n"
+    }
+    src += "        }\n        if !r.valid || table.Has(row."+pk.field+") { return false }\n"
+    if pk.kind == "string" { src += "        if row."+pk.field+" == \"\" { return false }\n" }
+    for f in fields {
+        if f.kind == "int" {
+            src += "        if row."+f.field+" < "+f.low.ToString()+" || row."+f.field+" > "+f.high.ToString()+" { return false }\n"
+        }
+    }
+    src += "        table.index.Set(row."+pk.field+",i)\n        table.rows.Push(row)\n    }\n    r.valid && r.pos == data.Len()\n}\n"
+    src
+}
+
+fun EntryCode(tables: List[Table]) -> String {
+    let names: List[String] = []
+    var fields = ""
+    var data = ""
+    var refs = ""
+    for t in tables {
+        if !t.fields[0].group.Contains("c") { continue }
+        let id = Quote(t.id)
+        names.Push(id)
+        fields += "    pub let "+t.field+": "+t.rowType+"Table = "+t.rowType+"Table{}\n"
+        data += "    if !CheckedFile(description.Get("+id+"),files.GetOr("+id+",\"\"),"+id+","+Quote(Schema(t))+") { return .None }\n"
+        data += "    if !Decode"+t.rowType+"(files.GetOr("+id+",\"\"),next."+t.field+") { return .None }\n"
+        for f in ClientFields(t) {
+            if f.target != "" {
+                refs += "    for row in next."+t.field+".rows {\n        if !next."+Camel(f.target)+".Has(row."+f.field+") { return .None }\n    }\n"
+            }
+        }
+    }
+    var src = "//! Generated Lin configuration snapshot.\nimport std.json\n\npub struct Tables {\n    pub let release: String\n"+fields+"}\n\n"
+    src += "pub fun Names() -> List[String] { ["+String.Join(names,",")+"] }\n\n"
+    src += "pub fun Load(catalog: String, files: Map[String,String]) -> ?^Tables {\n    let doc = json.JsonValue.Parse(catalog)\n    let release = Field(doc,\"release\")\n"
+    src += "    if Number(doc,\"format_version\") != 1 || Field(doc,\"target\") != \"client\" || !ValidRelease(catalog,release) { return .None }\n"
+    src += "    let description = doc.Get(\"tables\")\n    match *description {\n        .Obj(entries) => { if entries.Len() != Names().Len() { return .None } }\n        _ => { return .None }\n    }\n"
+    src += "    let next = box Tables{release:release}\n"+data+refs+"    .Some(next)\n}\n"
+    src
+}

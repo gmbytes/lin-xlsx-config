@@ -1,0 +1,220 @@
+//! Read only the parts named by workbook relationships. Never extract archive paths to disk.
+import std.strings
+import std.fs
+
+struct SheetRow {
+    line: I64
+    cells: Map[I64,String] = Map.New()
+}
+
+struct Worksheet {
+    name: String
+    rows: List[SheetRow] = []
+}
+
+fun UInt(s: String, pos: I64, n: I64) -> I64 {
+    Check(pos >= 0 && pos + n <= s.Len(),"Truncated ZIP")
+    var v = 0
+    for i in 0..n { v |= (s.ByteAt(pos+i) as I64) << (8*i) }
+    v
+}
+
+fun ZipParts(file: String) -> Map[String,I64] {
+    Check(Io(fs.Stat(file)).size <= 67108864,file + " exceeds 64 MiB")
+    let data = Read(file)
+    var end = data.Len()-22
+    for end >= 0 && end >= data.Len()-65557 && UInt(data,end,4) != 0x06054b50 { end -= 1 }
+    Check(end >= 0 && UInt(data,end,4) == 0x06054b50,file + " invalid XLSX/ZIP")
+    var at = UInt(data,end+16,4)
+    let parts: Map[String,I64] = Map.New()
+    var total = 0
+    for i in 0..UInt(data,end+10,2) {
+        Check(UInt(data,at,4) == 0x02014b50,file + " bad ZIP entry")
+        let size = UInt(data,at+24,4)
+        let start = at + 46
+        let next = start + UInt(data,at+28,2)
+        Check(next <= end && size <= 33554432,file + " invalid or oversized ZIP part")
+        let name = data.Slice(start,next)
+        total += size
+        Check(total <= 134217728 && !parts.Has(name),file + " invalid or duplicate ZIP part " + name)
+        parts.Set(name,size)
+        at = next + UInt(data,at+30,2) + UInt(data,at+32,2)
+    }
+    parts
+}
+
+fun Part(file: String, parts: Map[String,I64], name: String) -> String {
+    Check(parts.Has(name) && name.StartsWith("xl/") && !name.Contains(".."),file + " missing " + name)
+    for i in 0..name.Len() {
+        let c = name.ByteAt(i)
+        Check(c.IsAsciiAlnum() || c == b'/' || c == b'.' || c == b'_' || c == b'-',"Invalid ZIP part " + name)
+    }
+    let xml = Run("tar.exe",["-xOf",file,name])
+    Check(xml.Len() == parts.GetOr(name,-1) && xml.IsValidUtf8() && !xml.Contains("<!DOCTYPE"),file + " invalid XML " + name)
+    xml
+}
+
+fun Unescape(s: String) -> String {
+    if !s.Contains("&") { return s }
+    let out = StringBuilder.New()
+    var i = 0
+    for i < s.Len() {
+        if s.ByteAt(i) != b'&' { out.AppendByte(s.ByteAt(i)); i += 1; continue }
+        var j = i+1
+        for j < s.Len() && s.ByteAt(j) != b';' { j += 1 }
+        Check(j < s.Len(),"Invalid XML entity")
+        let code = s.Slice(i+1,j)
+        if code == "amp" { out.Append("&") } else if code == "quot" { out.Append("\"") } else if code == "lt" { out.Append("<") } else if code == "gt" { out.Append(">") } else if code == "apos" { out.Append("'") } else {
+            Check(code.StartsWith("#"),"Unknown XML entity " + code)
+            let hex = code.StartsWith("#x")
+            var p = if hex { 2 } else { 1 }
+            var n = 0
+            for p < code.Len() {
+                let digit = "0123456789abcdef".IndexOf(code.Slice(p,p+1).ToLower())
+                Check(digit >= 0 && (hex || digit < 10) && n <= 1114111,"Invalid character")
+                n = n * (if hex { 16 } else { 10 }) + digit
+                p += 1
+            }
+            if let .Some(ch) = Char.FromCode(n) { out.Append(ch.ToString()) } else { Check(false,"Invalid Unicode") }
+        }
+        i = j+1
+    }
+    out.Build()
+}
+
+struct Xml {
+    data: String
+    pos: I64 = 0
+    tag: String = ""
+    raw: String = ""
+    text: String = ""
+    empty: Bool = false
+}
+
+def Xml {
+    fun Next(var self) -> Bool {
+        let s = self.data
+        let start = self.pos
+        for self.pos < s.Len() && s.ByteAt(self.pos) != b'<' { self.pos += 1 }
+        if self.pos >= s.Len() { return false }
+        self.text = s.Slice(start,self.pos)
+        self.pos += 1
+        let a = self.pos
+        for self.pos < s.Len() && s.ByteAt(self.pos) != b'>' { self.pos += 1 }
+        Check(self.pos < s.Len(),"Unclosed XML tag")
+        self.raw = s.Slice(a,self.pos)
+        self.empty = self.raw.EndsWith("/")
+        self.pos += 1
+        var b = a
+        for b < self.pos-1 && !s.ByteAt(b).IsAsciiSpace() { b += 1 }
+        if self.empty && b == self.pos-1 { b -= 1 }
+        self.tag = s.Slice(a,b)
+        let colon = self.tag.IndexOf(":")
+        if colon >= 0 {
+            self.tag = (if self.tag.StartsWith("/") { "/" } else { "" }) + self.tag.Slice(colon+1,self.tag.Len())
+        }
+        true
+    }
+
+    fun Attr(self, name: String) -> String {
+        let pos = self.raw.IndexOf(" " + name + "=")
+        if pos < 0 { return "" }
+        let start = pos+name.Len()+2
+        Check(start < self.raw.Len(),"Bad XML attribute")
+        let q = self.raw.ByteAt(start)
+        var end = start+1
+        for end < self.raw.Len() && self.raw.ByteAt(end) != q { end += 1 }
+        Check(end < self.raw.Len(),"Unclosed XML attribute")
+        Unescape(self.raw.Slice(start+1,end))
+    }
+}
+
+fun Shared(xml: String) -> List[String] {
+    var x = Xml{data:xml}
+    let values: List[String] = []
+    var text = ""
+    for x.Next() {
+        if x.tag == "si" { text = "" }
+        if x.tag == "/t" { text += Unescape(x.text) }
+        if x.tag == "/si" || (x.tag == "si" && x.empty) { values.Push(text) }
+    }
+    values
+}
+
+fun Column(cell: String) -> I64 {
+    var n = 0
+    for i in 0..cell.Len() {
+        let c = cell.ByteAt(i)
+        if c.IsAsciiDigit() { break }
+        Check(c >= b'A' && c <= b'Z' && n < 16384,"Invalid cell " + cell)
+        n = n*26 + (c as I64)-64
+    }
+    Check(n >= 1 && n <= 16384,"Invalid cell " + cell)
+    n
+}
+
+fun Sheet(name: String, data: String, shared: List[String]) -> Worksheet {
+    var xml = Xml{data:data}
+    let sheet = Worksheet{name:name}
+    var row = SheetRow{line:0}
+    var value = ""
+    var kind = ""
+    var cell = ""
+    var closed = false
+    for xml.Next() {
+        let tag = xml.tag
+        if tag == "row" { row = SheetRow{line:I64.Parse(xml.Attr("r")) ?? (row.line+1)} }
+        if tag == "c" {
+            value = ""
+            cell = xml.Attr("r")
+            kind = xml.Attr("t")
+        }
+        if tag == "f" || (tag == "c" && kind == "e") { Check(false,name+"!"+cell+" formula/error not supported") }
+        if tag == "/v" || tag == "/t" { value += Unescape(xml.text) }
+        if tag == "/c" && value != "" {
+            if kind == "s" {
+                let index = I64.Parse(value) ?? -1
+                Check(index >= 0 && index < shared.Len(),name+"!"+cell+" shared string index")
+                value = shared[index]
+            }
+            let col = Column(cell)
+            Check(!row.cells.Has(col),name+"!"+cell+" duplicate cell")
+            row.cells.Set(col,value)
+        }
+        if tag == "/row" && row.cells.Len() > 0 { sheet.rows.Push(row) }
+        if tag == "/worksheet" { closed = true }
+    }
+    Check(closed,name+" incomplete worksheet")
+    sheet
+}
+
+fun Workbook(file: String, selected: String) -> Worksheet {
+    let parts = ZipParts(file)
+    let shared = if parts.Has("xl/sharedStrings.xml") { Shared(Part(file,parts,"xl/sharedStrings.xml")) } else { List[String].New() }
+    var links = Xml{data:Part(file,parts,"xl/_rels/workbook.xml.rels")}
+    let targets: Map[String,String] = Map.New()
+    for links.Next() {
+        if links.tag != "Relationship" || !links.Attr("Type").EndsWith("/worksheet") { continue }
+        let path = links.Attr("Target")
+        targets.Set(links.Attr("Id"), if path.StartsWith("/") { path.Slice(1,path.Len()) } else { "xl/"+path })
+    }
+    var book = Xml{data:Part(file,parts,"xl/workbook.xml")}
+    var result = Worksheet{name:""}
+    for book.Next() {
+        if book.tag != "sheet" { continue }
+        let name = book.Attr("name")
+        if selected != "" && name != selected { continue }
+        let target = targets.GetOr(book.Attr("r:id"),"")
+        if target == "" { continue }
+        let sheet = Sheet(file+"!"+name,Part(file,parts,target),shared)
+        for row in sheet.rows {
+            if row.cells.GetOr(1,"").Trim() == "##var" {
+                Check(result.name == "",file+" multiple ##var sheets: "+result.name+" and "+name)
+                result = sheet
+                break
+            }
+        }
+    }
+    Check(result.name != "",file+" missing ##var sheet "+selected)
+    result
+}

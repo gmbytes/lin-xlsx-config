@@ -1,0 +1,102 @@
+import core.mem
+import std.hash
+import std.strings
+import std.json
+import server
+
+fun PutInt(out: StringBuilder, n: I64) {
+    for i in 0..8 { out.AppendByte((n >> (8*i)) as U8) }
+}
+
+fun Encode(t: Table) -> String {
+    let out = StringBuilder.New()
+    let fields = ClientFields(t)
+    out.Append("LCFG1"+Schema(t))
+    PutInt(out,t.rows.Len())
+    for row in t.rows {
+        for f in fields {
+            let v = Value(f,row,t.file)
+            if f.kind == "int" { PutInt(out,Integer(v,t.file)) } else if f.kind == "bool" {
+                PutInt(out,if v == "true" { 1 } else { 0 })
+            } else if f.kind == "float" {
+                let n = F64.Parse(v) ?? 0.0
+                PutInt(out,unsafe { mem.BitCast[I64,F64](n) })
+            } else {
+                PutInt(out,v.Len())
+                out.Append(v)
+            }
+        }
+    }
+    out.Build()
+}
+
+fun JsonTable(t: Table, shared: Bool) -> String {
+    let cols: List[FieldSpec] = []
+    let refs: List[String] = []
+    let types: List[String] = []
+    for f in t.fields {
+        if !f.group.Contains("s") || (shared && f.group != "cs") { continue }
+        cols.Push(f)
+        types.Push(Quote(f.name)+":"+Quote(f.kind))
+        if f.target != "" { refs.Push(Quote(f.name)+":"+Quote(f.target)) }
+    }
+    let rows: List[String] = []
+    for row in t.rows {
+        let values: List[String] = []
+        for f in cols {
+            let v = Value(f,row,t.file)
+            values.Push(Quote(f.name)+":"+(if f.kind == "string" { Quote(v) } else { v }))
+        }
+        rows.Push("{"+String.Join(values,",")+"}")
+    }
+    Quote(t.id)+":{\"key\":"+Quote(t.fields[0].name)+",\"types\":{"+String.Join(types,",")+"},\"references\":{"+String.Join(refs,",")+"},\"rows\":["+String.Join(rows,",")+"]}"
+}
+
+struct Output {
+    files: Map[String,String] = Map.New()
+    serverJson: String
+    release: String
+}
+
+fun Generate(tables: List[Table]) -> Output {
+    let files: Map[String,String] = Map.New()
+    let descriptions: List[String] = []
+    let shared: List[String] = []
+    let serverTables: List[String] = []
+    let sources: List[String] = []
+    files.Set("lin.toml","[package]\nname = \"cfg\"\nlin = \"=0.19.0\"\nversion = \"0.1.0\"\nentry = \"src\"\n")
+    files.Set("src/reader.lin",Read("runtime/client/reader.lin").Replace("\r",""))
+    files.Set("src/tables.lin",EntryCode(tables))
+    for t in tables {
+        let pk = t.fields[0]
+        if pk.group.Contains("s") { serverTables.Push(JsonTable(t,false)) }
+        if pk.group == "cs" { shared.Push(JsonTable(t,true)) }
+        if !pk.group.Contains("c") { continue }
+        let data = Encode(t)
+        Check(data.Len() <= 16777216,t.id+" exceeds 16 MiB")
+        files.Set("data/"+t.id+".lcfg",data)
+        files.Set("src/"+t.id+".lin",TableCode(t))
+        let deps: Map[String,Bool] = Map.New()
+        for f in ClientFields(t) { if f.target != "" { deps.Set(Quote(f.target),true) } }
+        let names = deps.Keys()
+        names.Sort()
+        var info = Quote(t.id)+":{\"file\":"+Quote(t.id+".lcfg")+",\"schema\":"+Quote(Schema(t))
+        info += ",\"key\":"+Quote(pk.name)+",\"key_type\":"+Quote(pk.kind)+",\"load\":\"startup\",\"deps\":["+String.Join(names,",")+"]"
+        info += ",\"size\":"+data.Len().ToString()+",\"version\":"+Quote(hash.Sha256Hex(data))+"}"
+        descriptions.Push(info)
+    }
+    let paths = files.Keys()
+    paths.Sort()
+    for path in paths {
+        if !path.StartsWith("data/") { sources.Push(path+":"+hash.Sha256Hex(files.GetOr(path,""))) }
+    }
+    let common = Quote(hash.Sha256Hex(String.Join(shared,",")))
+    let serverJson = "{\"format_version\":1,\"shared_hash\":"+common+",\"tables\":{"+String.Join(serverTables,",")+"}}"
+    if let .None = server.Load(serverJson) { Check(false,"Server JSON readback failed") }
+    let body = "\"target\":\"client\",\"format_version\":1,\"shared_hash\":"+common+",\"reader_hash\":"+Quote(hash.Sha256Hex(String.Join(sources,"\n")))+",\"tables\":{"+String.Join(descriptions,",")+"}"
+    let release = hash.Sha256Hex(body)
+    let catalog = "{\"release\":"+Quote(release)+","+body+"}"
+    Check(catalog.Len() <= 262144,"catalog exceeds 256 KiB")
+    files.Set("data/catalog.json",catalog)
+    Output{files:files;serverJson:serverJson;release:release}
+}

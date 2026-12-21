@@ -1,0 +1,8 @@
+[package]
+name = "lin_config"
+lin = "=0.19.0"
+version = "0.1.0"
+entry = "src"
+
+[dependencies]
+server = { path = "runtime/server" }

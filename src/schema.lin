@@ -1,0 +1,183 @@
+import std.json
+import std.strings
+
+struct FieldSpec {
+    name: String
+    field: String
+    kind: String
+    group: String
+    column: I64
+    spec: String
+    target: String = ""
+    low: I64 = -9007199254740991
+    high: I64 = 9007199254740991
+}
+
+struct Table {
+    id: String
+    field: String
+    rowType: String
+    file: String
+    fields: List[FieldSpec] = []
+    rows: List[SheetRow] = []
+    keys: Set[String] = Set.New()
+}
+
+fun LinType(kind: String) -> String {
+    if kind == "int" { "I64" } else if kind == "float" { "F64" } else if kind == "bool" { "Bool" } else { "String" }
+}
+
+fun Integer(s: String, source: String) -> I64 {
+    match I64.Parse(s) {
+        .Some(n) => n
+        .None => { Check(false,source+" expected int, got "+s); 0 }
+    }
+}
+
+fun ParseField(name: String, spec: String, group: String, col: I64, source: String) -> FieldSpec {
+    let parts = spec.Split("#")
+    let kind = parts[0]
+    Check(kind == "int" || kind == "string" || kind == "bool" || kind == "float",source+" unsupported type "+spec)
+    Check(group == "c" || group == "s" || group == "cs",source+" unknown group "+group)
+    var f = FieldSpec{name:name;field:Camel(name);kind:kind;group:group;column:col;spec:spec}
+    for i in 1..parts.Len() {
+        let rule = parts[i]
+        if rule.StartsWith("ref=") && rule.Len() > 4 {
+            f.target = rule.Slice(4,rule.Len())
+        } else if kind == "int" && rule.StartsWith("(range=[") && rule.EndsWith("])") && rule.Len() > 10 {
+            let bounds = rule.Slice(8,rule.Len()-2).Split(",")
+            Check(bounds.Len() == 2,source+" invalid range")
+            f.low = Integer(bounds[0],source)
+            f.high = Integer(bounds[1],source)
+            Check(f.low <= f.high && f.low >= -9007199254740991 && f.high <= 9007199254740991,source+" invalid range")
+        } else { Check(false,source+" unsupported rule "+rule) }
+    }
+    f
+}
+
+fun Value(f: FieldSpec, row: SheetRow, file: String) -> String {
+    let raw = row.cells.GetOr(f.column,"")
+    if f.kind == "string" { return raw }
+    let s = raw.Trim()
+    let where = file+"!"+Address(f.column,row.line)+" "+f.name
+    if f.kind == "int" {
+        let n = Integer(s,where)
+        Check(n >= f.low && n <= f.high,where+" outside "+f.spec)
+        return n.ToString()
+    }
+    if f.kind == "bool" {
+        let lower = s.ToLower()
+        Check(lower == "true" || lower == "false" || lower == "1" || lower == "0",where+" invalid bool")
+        return (lower == "true" || lower == "1").ToString()
+    }
+    if let .Some(number) = F64.Parse(s) {
+        Check(number-number == 0.0,where+" invalid float")
+        return number.ToString()
+    }
+    Check(false,where+" invalid float")
+    ""
+}
+
+fun ParseTable(file: String, opt: ^json.JsonValue) -> Table {
+    Check(opt.Stringify() == "null" || opt.Stringify().StartsWith("{"),file+" invalid table options")
+    if let .Obj(fields) = *opt {
+        for entry in fields {
+            let key = entry.key
+            Check(key == "id" || key == "type" || key == "key" || key == "sheet",file+" unknown option "+key)
+            Check(Field(opt,key) != "",file+" expected non-empty text "+key)
+        }
+    }
+    let sheet = Workbook(file,Field(opt,"sheet"))
+    let base = Base(file)
+    let id = Default(Field(opt,"id"),base.Slice(0,base.Len()-5))
+    let field = Camel(id)
+    Check(id.Len() <= 96 && field != "release" && field != "reader",file+" reserved or long table name")
+    let name = Pascal(id)
+    let one = if name.EndsWith("s") && name.Len() > 1 { name.Slice(0,name.Len()-1) } else { name }
+    let rowType = Pascal(Default(Field(opt,"type"),one))
+    Check(id.ToLower() != "catalog" && id.ToLower() != "tables" && id.ToLower() != "reader",file+" reserved table name")
+    let table = Table{id:id;field:field;rowType:rowType;file:sheet.name}
+    let headers: Map[String,SheetRow] = Map.New()
+    var started = false
+    for row in sheet.rows {
+        let marker = row.cells.GetOr(1,"").Trim()
+        if marker.StartsWith("##") {
+            Check(!headers.Has(marker),sheet.name+" duplicate "+marker)
+            headers.Set(marker,row)
+            if marker == "##var" { started = true }
+        } else if started && !marker.StartsWith("#") {
+            Check(marker == "",sheet.name+" unexpected column A at "+row.line.ToString())
+            table.rows.Push(row)
+        }
+    }
+    let blank = SheetRow{line:0}
+    let names = headers.GetOr("##var",blank)
+    let types = headers.GetOr("##type",blank)
+    let groups = headers.GetOr("##group",blank)
+    Check(types.line > 0 && groups.line > 0,sheet.name+" requires ##type and ##group")
+    let cols = names.cells.Keys()
+    cols.Sort()
+    let seen: Set[String] = Set.New()
+    let key = Default(Field(opt,"key"),"id")
+    for pass in 0..2 {
+        for col in cols {
+            if col == 1 { continue }
+            let raw = names.cells.GetOr(col,"").Trim()
+            if (raw == key) != (pass == 0) { continue }
+            let at = sheet.name+"!"+Address(col,names.line)+" "+raw
+            let f = ParseField(raw,types.cells.GetOr(col,"").Trim(),groups.cells.GetOr(col,"").Trim(),col,at)
+            Check(!seen.Has(f.field),at+" duplicate Lin field "+f.field)
+            seen.Add(f.field)
+            table.fields.Push(f)
+        }
+    }
+    Check(table.fields.Len() > 0 && table.fields[0].name == key,sheet.name+" missing key "+key)
+    let pk = table.fields[0]
+    Check(pk.kind == "int" || pk.kind == "string",sheet.name+" key must be int or string")
+    for f in table.fields {
+        Check((!f.group.Contains("c") || pk.group.Contains("c")) && (!f.group.Contains("s") || pk.group.Contains("s")),sheet.name+" primary key not visible for "+f.name)
+    }
+    for row in table.rows {
+        for col in row.cells.Keys() {
+            Check(names.cells.Has(col),sheet.name+"!"+Address(col,row.line)+" value without ##var")
+        }
+        let idValue = Value(pk,row,sheet.name)
+        Check(idValue != "" && !table.keys.Has(idValue),sheet.name+"!"+Address(pk.column,row.line)+" duplicate or empty key "+idValue)
+        table.keys.Add(idValue)
+        for f in table.fields { _ = Value(f,row,sheet.name) }
+    }
+    table
+}
+
+fun Load(dir: String, options: ^json.JsonValue) -> List[Table] {
+    let files: List[String] = []
+    Books(dir,files)
+    Check(files.Len() > 0,"No .xlsx in "+dir)
+    let result: List[Table] = []
+    let all: Map[String,Table] = Map.New()
+    let seen: Map[String,String] = Map.New()
+    for file in files {
+        let t = ParseTable(file,options.Get(file.Slice(dir.Len()+1,file.Len())))
+        for n in ["field:"+t.field.ToLower(),"type:"+t.rowType.ToLower()] {
+            Check(!seen.Has(n),file+" collides with "+seen.GetOr(n,""))
+            seen.Set(n,file)
+        }
+        all.Set(t.id,t)
+        result.Push(t)
+    }
+    for t in result {
+        for f in t.fields {
+            if f.target == "" { continue }
+            let target = all.GetOr(f.target,t)
+            Check(all.Has(f.target) && target.fields[0].kind == f.kind,t.file+" invalid reference "+f.name+" -> "+f.target)
+            for side in ["c","s"] {
+                Check(!f.group.Contains(side) || target.fields[0].group.Contains(side),t.file+" invisible reference "+f.target)
+            }
+            for row in t.rows {
+                let value = Value(f,row,t.file)
+                Check(target.keys.Has(value),t.file+"!"+Address(f.column,row.line)+" "+f.name+" missing "+f.target+" key "+value)
+            }
+        }
+    }
+    result
+}

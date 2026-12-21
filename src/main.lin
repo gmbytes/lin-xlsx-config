@@ -1,0 +1,72 @@
+import std.os
+import std.fs
+import std.json
+import std.strings
+import server
+import std.process
+
+fun RejectCase(root: String, rows: List[String], error: String) {
+    let dst = root+"/game/bin/config"
+    let oldCatalog = Read(dst+"/data/catalog.json")
+    let oldServer = Read(root+"/server/config.json")
+    SampleFile(root+"/input/upgrades.xlsx",rows)
+    var child = process.Command.New("bin/lin_config.exe")
+    child.Arg("export")
+    child.Env("CONFIG",root+"/export.json")
+    let result = Io(child.Output())
+    Check(!result.Success() && result.stdout.Contains(error),"Expected "+error+" got "+result.stdout+result.stderr)
+    Check(Read(dst+"/data/catalog.json") == oldCatalog && Read(root+"/server/config.json") == oldServer,"Bad export changed outputs")
+}
+
+fun Test() {
+    let root = "bin/sample"
+    if fs.Exists(root+"/input/scalars.xlsx") { _ = Io(fs.Remove(root+"/input/scalars.xlsx")) }
+    Write(root+"/game/game.json","{}")
+    Write(root+"/export.json","{\"xlsx\":\"input\",\"client\":\"game\",\"server\":\"server\"}")
+    Samples(root+"/input","12")
+    let opts = json.JsonValue.Parse("{}")
+    let a = Generate(Load(root+"/input",opts))
+    Verify(a)
+    Check(!a.serverJson.Contains("风塔") && !a.files.GetOr("src/towers.lin","").Contains("audit"),"Target isolation")
+    if let .Some(snapshot) = server.Load(a.serverJson) {
+        if let .Some(row) = snapshot.Get("towers",0) { Check(row.Get("damage").Stringify() == "12","Server damage") } else { Check(false,"Missing tower") }
+    } else { Check(false,"Server reader") }
+    Publish(a,root+"/game/bin/config",root+"/server")
+    Samples(root+"/input","16")
+    let b = Generate(Load(root+"/input",opts))
+    Verify(b)
+    Check(a.release != b.release && a.files.GetOr("data/towers.lcfg","") != b.files.GetOr("data/towers.lcfg",""),"Change damage")
+    for name in ["data/items.lcfg","src/tables.lin","src/towers.lin"] { Check(a.files.GetOr(name,"") == b.files.GetOr(name,""),name) }
+    Publish(b,root+"/game/bin/config",root+"/server")
+    Publish(b,root+"/game/bin/config",root+"/server")
+    RejectCase(root,["##var|id|tower_id","##type|int|int#ref=towers","##group|cs|cs","|101|99"],"C4 tower_id missing")
+    RejectCase(root,["##var|id|price","##type|int|int","##group|cs|cs","|1|5","|1|6"],"duplicate or empty key")
+    RejectCase(root,["##var|id|price","##type|int|int","##group|cs|cs","|1|abc"],"C4 price expected int")
+    RejectCase(root,["##var|id|item_id|itemId","##type|int|int|int","##group|cs|cs|cs","|1|2|3"],"duplicate Lin field")
+    RejectCase(root,["##var|id|price","##type|int|int#(range=[1,3])","##group|cs|cs","|1|4"],"outside")
+    Println("PASS invalid key, reference, type, range, naming collision and unchanged outputs")
+    Samples(root+"/input","16")
+    SampleFile(root+"/input/scalars.xlsx",["##var|id|is_ok|unit_price|label","##type|string|bool|float|string","##group|cs|cs|cs|c","|001a|TRUE|1.25|A & B"])
+    let scalars = Generate(Load(root+"/input",opts))
+    Verify(scalars)
+    Check(scalars.files.GetOr("src/scalars.lin","").Contains("pub let isOk: Bool"),"Lin field naming")
+    _ = Io(fs.Remove(root+"/input/scalars.xlsx"))
+    let shared = Shared("<sst><si><r><t>风</t></r><r><t>塔</t></r></si></sst>")
+    Check(shared.Len() == 1 && shared[0] == "风塔","Shared strings")
+    Println("PASS XLSX, split, load, changed table, stable code, identical re-export")
+}
+
+pub fun Main() -> I64 {
+    let args = os.Args()
+    Check(args.Len() == 2,"Use just export")
+    if args[1] == "test" { Test() } else if args[1] == "sample" {
+        let dir = "../comm/xlsx"
+        _ = Io(fs.EnsureDir(dir))
+        let files: List[String] = []
+        Books(dir,files)
+        Check(files.Len() == 0 && !fs.Exists("../comm/export.json"),"Existing comm data, refusing to overwrite")
+        Samples(dir,"12")
+        Write("../comm/export.json","{\n  \"xlsx\": \"./xlsx\",\n  \"client\": \"../godot-lin/examples/tower\",\n  \"server\": \"../godot-lin-config/bin/server\"\n}\n")
+    } else { Export() }
+    0
+}
