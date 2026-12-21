@@ -155,7 +155,6 @@ fun Export() {
     Check(fs.Exists(game+"/game.json"),"Missing "+game+"/game.json")
     let manifest = json.JsonValue.Parse(Read(game+"/game.json"))
     Check(manifest.Stringify().StartsWith("{"),"Invalid game.json")
-    if manifest.Get("config").Stringify() == "null" { Println("Note: enable config in game.json to load the tables") }
     let tables = Load(dir,config.Get("tables"))
     let out = Generate(tables)
     Verify(out)

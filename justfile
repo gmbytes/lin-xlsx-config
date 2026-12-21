@@ -1,7 +1,7 @@
 set windows-shell := ["cmd.exe", "/d", "/c"]
 set quiet
 framework := "../godot-lin"
-compiler := replace(framework, '/', '\') + '\bin\deps\toolchains\lin-0.19.0-windows-x86_64\bin\lin.exe'
+compiler := replace(framework, '/', '\') + '\bin\deps\toolchains\lin-0.19.4-windows-x86_64\bin\lin.exe'
 export CONFIG_LIN := compiler
 export LIN_TOOLCHAIN := "local"
 

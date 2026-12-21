@@ -23,7 +23,7 @@ just export
 - `xlsx` 指向源表根目录，递归读取。默认 `../comm/xlsx`。`client` 指向含 `game.json` 的游戏目录，必须通过文件或命令行指定。`server` 直接指向服务器接收目录，默认 `bin/server`。
 - 配置文件相对路径以文件为基准。命令行参数相对于工具根目录，优先级更高。`--config` 可指定另一份设置。支持绝对路径、中文和空格。
 - 首次准备空白演示环境可执行 `just sample`，它只在没有现有工作簿及设置时创建 Tower 的三份 XLSX 和配置文件。已有数据直接执行 `just export`。
-- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.19.0。根 `justfile` 自动校验和构建工具。Excel 不必启动。
+- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.19.4。根 `justfile` 自动校验和构建工具。Excel 不必启动。
 
 ```text
 just export --config "E:/plat/godot/data/comm/export.json"
@@ -53,7 +53,7 @@ just export --xlsx "../comm/xlsx" --client "../godot-lin/examples/tower" --serve
   config.json               一份完整的服务器数据
 ```
 
-生成物保留在各自忽略的 `bin/` 下。清理后重新导出。换工程时修改 `client`，项目必须自行声明启用配置并接入宿主。业务对接见同级 `godot-lin/docs/plans/config_runtime.md`。
+生成物保留在各自忽略的 `bin/` 下。清理后重新导出。通过 `just new` 创建的游戏已接入框架。将 `client` 指向 `games/<id>` 或独立工程的 `games/<id>`，执行 `just export` 后直接构建运行，无需手改 `game.json`、注册表或复制代码。未导出时使用空快照。依赖配置的工程可在 `game.json` 设置 `"require_tables": true`，避免漏导出。使用方式见同级 `godot-lin/docs/plans/config_runtime.md`。
 
 ## 2. P0 · Excel 表定义与校验
 
