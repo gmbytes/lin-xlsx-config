@@ -4,7 +4,7 @@
 
 ## 1. 日常使用
 
-在 `godot-lin-config` 目录执行一次导出。
+在 `lin-xlsx-config` 目录执行一次导出。
 
 ```text
 just export
@@ -16,7 +16,7 @@ just export
 {
   "xlsx": "./xlsx",
   "client": "../godot-lin/examples/tower",
-  "server": "../godot-lin-config/bin/server"
+  "server": "../lin-xlsx-config/bin/server"
 }
 ```
 

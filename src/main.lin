@@ -72,7 +72,7 @@ pub fun Main() -> I64 {
         Books(dir,files)
         Check(files.Len() == 0 && !fs.Exists("../comm/export.json"),"Existing comm data, refusing to overwrite")
         Samples(dir,"12")
-        Write("../comm/export.json","{\n  \"xlsx\": \"./xlsx\",\n  \"client\": \"../godot-lin/examples/tower\",\n  \"server\": \"../godot-lin-config/bin/server\"\n}\n")
+        Write("../comm/export.json","{\n  \"xlsx\": \"./xlsx\",\n  \"client\": \"../godot-lin/examples/tower\",\n  \"server\": \"../lin-xlsx-config/bin/server\"\n}\n")
     } else { Check(args[1] == "export","Unknown command"); Export() }
     0
 }

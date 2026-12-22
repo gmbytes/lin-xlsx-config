@@ -1,4 +1,4 @@
-# godot-lin-config
+# lin-xlsx-config
 
 用 Excel 维护游戏配置，一次导出 [Godot-Lin](https://github.com/gmbytes/godot-lin) 客户端和服务器需要的数据。客户端得到强类型 Lin 代码和每表一个二进制文件，服务器得到一份 `config.json`。游戏启动后通过主键或二级索引查询内存中的配置。
 
@@ -8,15 +8,15 @@
 
 当前 [justfile](justfile) 面向 Windows x64。准备 Git、[Just](https://github.com/casey/just) 和系统自带的 `tar.exe`。把本仓库与 `godot-lin` 放在同一级目录。构建会通过框架校验并准备 Lin 0.19.4，首次安装需要联网。导出时无需启动 Excel 或 Godot。
 
-已有这两个仓库时，直接进入 `godot-lin-config`。从空目录开始可执行以下命令。
+已有这两个仓库时，直接进入 `lin-xlsx-config`。从空目录开始可执行以下命令。
 
 ```text
 git clone --recurse-submodules https://github.com/gmbytes/godot-lin.git
-git clone https://github.com/gmbytes/godot-lin-config.git
-cd godot-lin-config
+git clone https://github.com/gmbytes/lin-xlsx-config.git
+cd lin-xlsx-config
 ```
 
-先运行多 Sheet 示例。下文命令默认在 `godot-lin-config` 根目录执行。
+先运行多 Sheet 示例。下文命令默认在 `lin-xlsx-config` 根目录执行。
 
 ```text
 just demo-sheets
@@ -44,11 +44,35 @@ just export --config bin/demo-sheets/export.json
 
 ## 接入游戏
 
+### 运行带表的 Starter
+
+将两个仓库放在同级目录，在 **godot-lin** 根目录运行以下命令。新建游戏会自动创建或复用本仓库中的多页样表，无需改动 `../comm`。
+
+```text
+just new hero_demo --orientation portrait --config-demo
+just test hero_demo
+just dev hero_demo
+```
+
+在 **lin-xlsx-config** 根目录另开终端，启动监听。
+
+```text
+just watch --config bin/demo-sheets/export.json --client ../godot-lin/games/hero_demo
+```
+
+打开 `bin/demo-sheets/xlsx/battle.xlsx`。将 `Hero` 页 101 的 `hp` 改为 650，保存后游戏底部应显示 `HP 650`。将 `HeroLevel` 中该英雄一级的 `attack` 改为 18 可观察攻击力变化。[Starter 配置代码](https://github.com/gmbytes/godot-lin/blob/main/framework/templates/config_demo/config_bridge.lin) 演示了单键、组合键、二级索引和业务校验。若创建时添加了 `--output ../hero_demo`，监听目标改为 `--client ../hero_demo/games/hero_demo`。
+
+### 运行 Tower
+
+在 **lin-xlsx-config** 目录运行 `just export --client ../godot-lin/examples/tower`。仅在空白工作区先执行一次 `just sample` 创建三份样表。进入 **godot-lin** 执行 `just dev tower`，同时在工具目录运行 `just watch --client ../godot-lin/examples/tower`。修改 `towers.xlsx` 的 `Tower` 页中 ID 为 0 的 `damage` 并保存。游戏会重新计算各级伤害，已发射的子弹保留发射时的数值。
+
+### 接入自己的游戏
+
 以已有的 `wgame` 为例，为每个游戏单独保存工作簿和导出设置。源目录会递归扫描，建议把不同游戏放在互不包含的目录中。
 
 ```text
 工作区/
-├── godot-lin-config/
+├── lin-xlsx-config/
 ├── godot-lin/
 │   └── games/wgame/game.json
 └── comm/
@@ -64,7 +88,7 @@ just export --config bin/demo-sheets/export.json
 {
   "xlsx": "./xlsx",
   "client": "../../godot-lin/games/wgame",
-  "server": "../../godot-lin-config/bin/server/wgame",
+  "server": "../../lin-xlsx-config/bin/server/wgame",
   "tables": {
     "battle.xlsx#Hero": {"id": "heroes"},
     "battle.xlsx#HeroLevel": {
