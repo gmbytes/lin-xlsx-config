@@ -1,6 +1,8 @@
 //! Read only the parts named by workbook relationships. Never extract archive paths to disk.
 import std.strings
 import std.fs
+import std.time
+import process
 
 struct SheetRow {
     line: I64
@@ -51,7 +53,15 @@ fun Part(file: String, parts: Map[String,I64], name: String) -> String {
         let c = name.ByteAt(i)
         Check(c.IsAsciiAlnum() || c == b'/' || c == b'.' || c == b'_' || c == b'-',"Invalid ZIP part " + name)
     }
-    let xml = Run("tar.exe",["-xOf",file,name])
+    // Keep both pipes out of the managed heap while reading multi-MiB sheets.
+    // The output path never contains an archive name.
+    let output = "bin/xlsx_"+time.NowNanos().ToString()+".tmp"
+    Check(!fs.Exists(output),output+" already exists")
+    let status = process.Start(process.Command("tar.exe",["-xOf",file,name]),"",output)
+    let bytes = fs.ReadText(output)
+    _ = Io(fs.Remove(output))
+    Check(status == 0,file+" failed to read "+name)
+    let xml = Io(bytes)
     Check(xml.Len() == parts.GetOr(name,-1) && xml.IsValidUtf8() && !xml.Contains("<!DOCTYPE"),file + " invalid XML " + name)
     xml
 }

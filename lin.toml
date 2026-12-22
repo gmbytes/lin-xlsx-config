@@ -6,3 +6,4 @@ entry = "src"
 
 [dependencies]
 server = { path = "runtime/server" }
+process = { path = "../godot-lin/tools/shared/process" }

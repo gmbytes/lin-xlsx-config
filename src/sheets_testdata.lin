@@ -69,6 +69,14 @@ fun SheetsTest() {
         let result = Worker("export",path)
         Check(!result.Success() && result.stdout.Contains(if tab == "Hero" { "collides" } else { "English sheet name" }),result.stdout)
     }
+    // Exercise a worksheet larger than the initial native GC threshold.
+    var block = "12345678"
+    for i in 0..11 { block += block }
+    let large = ["##var|id|payload","##type|int|string","##group|c|c"]
+    for i in 1..258 { large.Push("|"+i.ToString()+"|"+block) }
+    SampleFile(extra,"Large",large)
+    let rows = Workbook(extra)[0].rows
+    Check(rows.Len() == large.Len() && rows[rows.Len()-1].cells.GetOr(3,"") == block,"Truncated large worksheet")
     _ = Io(fs.Remove(extra))
     // Formula and error checks run after column selection, even without a cached value.
     let sheet = Sheet("test!Formula","Formula","<worksheet><sheetData><row r=\"4\"><c r=\"C4\"><f>1+2</f></c><c r=\"D4\" t=\"e\"><v>#DIV/0!</v></c></row></sheetData></worksheet>",[])
