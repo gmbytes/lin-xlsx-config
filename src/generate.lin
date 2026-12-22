@@ -1,5 +1,6 @@
 import std.strings
 import std.hash
+import std.json
 
 fun ClientFields(t: Table) -> List[FieldSpec] {
     let fields: List[FieldSpec] = []
@@ -10,45 +11,163 @@ fun ClientFields(t: Table) -> List[FieldSpec] {
 fun Schema(t: Table) -> String {
     var spec = "LCFG1/"+t.id+"/"+t.rowType
     for f in ClientFields(t) { spec += "|"+f.name+":"+f.spec }
+    for f in ClientFields(t) { if !Scalar(f.kind) { spec += "|"+f.shape } }
+    for f in t.primary { if t.primary.Len() > 1 { spec += "|pk:"+f.name } }
+    for f in t.indexes { if f.group.Contains("c") { spec += "|index:"+f.name } }
+    if t.fallback != "" { spec += "|fallback:"+t.fallback }
     hash.Sha256Hex(spec)
+}
+
+fun ShapeName(shape: ^json.JsonValue) -> String {
+    if let .Str(kind) = *shape { return LinType(kind) }
+    if Field(shape,"enum") != "" { return Field(shape,"enum") }
+    if Field(shape,"struct") != "" { return Field(shape,"struct") }
+    ShapeName(shape.Get("array"))+"List"
+}
+
+fun ReadExpr(shape: ^json.JsonValue) -> String {
+    if let .Str(kind) = *shape {
+        let method = if kind == "int" { "Int" } else if kind == "string" { "Text" } else if kind == "bool" { "Boolean" } else { "Decimal" }
+        return "r."+method+"()"
+    }
+    "Read"+ShapeName(shape)+"(var r)"
+}
+
+fun EmitShape(shape: ^json.JsonValue, seen: Map[String,String]) -> String {
+    if let .Str(_) = *shape { return "" }
+    let name = ShapeName(shape)
+    if seen.Has(name) {
+        Check(seen.GetOr(name,"") == shape.Stringify(),"Conflicting type "+name)
+        return ""
+    }
+    seen.Set(name,shape.Stringify())
+    let signature = "fun Read"+name+"(var r: Reader) -> "+name+" {\n"
+    if Field(shape,"enum") != "" {
+        let labels = NamesOf(shape.Get("values"),name)
+        var src = "pub enum "+name+" {\n    "+String.Join(labels,"\n    ")+"\n}\n"+signature+"    let code = r.Int()\n"
+        for i in 0..labels.Len() { src += "    if code == "+i.ToString()+" { return "+name+"."+labels[i]+" }\n" }
+        return src+"    r.valid = false\n    "+name+"."+labels[0]+"\n}\n\n"
+    }
+    if let .Obj(fields) = *shape.Get("fields") {
+        var deps = ""
+        var decl = "pub struct "+name+" {\n"
+        var read = signature+"    "+name+"{\n"
+        for f in fields {
+            deps += EmitShape(f.val,seen)
+            decl += "    pub let "+Camel(f.key)+": "+ShapeName(f.val)+"\n"
+            read += "        "+Camel(f.key)+": "+ReadExpr(f.val)+"\n"
+        }
+        return deps+decl+"}\n"+read+"    }\n}\n\n"
+    }
+    let elem = shape.Get("array")
+    let ty = ShapeName(elem)
+    var src = EmitShape(elem,seen)+"pub struct "+name+" {\n    values: List["+ty+"] = []\n}\n"
+    src += "def "+name+" {\n    @NoGC\n    pub fun Count(self) -> I64 { self.values.Len() }\n"
+    src += "    @NoGC\n    pub fun At(self, i: I64) -> ?"+ty+" {\n        if i < 0 || i >= self.values.Len() { return .None }\n        .Some(self.values[i])\n    }\n}\n"
+    src += signature+"    let result = "+name+"{}\n    let n = r.Int()\n"
+    src += "    if n < 0 || n > (r.data.Len()-r.pos)/8 { r.valid = false; return result }\n"
+    src += "    for i in 0..n {\n        let item = "+ReadExpr(elem)+"\n        if !r.valid { break }\n        result.values.Push(item)\n    }\n    result\n}\n\n"
+    src
+}
+
+fun IndexType(t: Table, start: I64) -> String {
+    var ty = "I64"
+    var j = t.primary.Len()
+    for j > start {
+        j -= 1
+        let f = t.primary[j]
+        ty = "Map["+LinType(f.kind)+","+ty+"]"
+    }
+    ty
 }
 
 fun TableCode(t: Table) -> String {
     let name = t.rowType
     let index = name+"Table"
-    let pk = t.fields[0]
-    let keyType = LinType(pk.kind)
     let fields = ClientFields(t)
     var src = "//! Generated. Edit the workbook and export again.\npub struct "+name+" {\n"
-    for f in fields { src += "    pub let "+f.field+": "+LinType(f.kind)+"\n" }
-    src += "}\n\npub struct "+index+" {\n    rows: List["+name+"] = []\n    index: Map["+keyType+",I64] = Map.New()\n}\n\n"
-    src += "def "+index+" {\n    pub fun Count(self) -> I64 { self.rows.Len() }\n    pub fun Has(self, key: "+keyType+") -> Bool { self.index.Has(key) }\n"
-    src += "    pub fun Get(self, key: "+keyType+") -> ?"+name+" {\n        let i = self.index.GetOr(key,-1)\n        if i < 0 { return .None }\n        .Some(self.rows[i])\n    }\n"
+    for f in fields { src += "    pub let "+f.field+": "+ShapeName(json.JsonValue.Parse(f.shape))+"\n" }
+    src += "}\n\npub struct "+index+" {\n    rows: List["+name+"] = []\n    index: "+IndexType(t,0)+" = Map.New()\n"
+    var methods = ""
+    var append = ""
+    for f in t.indexes {
+        if !f.group.Contains("c") { continue }
+        let suffix = Pascal(f.name)
+        let member = "by"+suffix
+        let ty = LinType(f.kind)
+        src += "    "+member+": Map["+ty+",List[I64]] = Map.New()\n"
+        methods += "    @NoGC\n    pub fun CountBy"+suffix+"(self,key: "+ty+") -> I64 {\n        if let .Some(ids) = self."+member+".Get(key) { return ids.Len() }\n        0\n    }\n"
+        methods += "    @NoGC\n    pub fun By"+suffix+"(self,key: "+ty+",offset: I64) -> ?"+name+" {\n        if let .Some(ids) = self."+member+".Get(key) {\n            if offset >= 0 && offset < ids.Len() { return .Some(self.rows[ids[offset]]) }\n        }\n        .None\n    }\n"
+        append += "        if let .Some(ids) = table."+member+".Get(row."+f.field+") { ids.Push(i) } else { table."+member+".Set(row."+f.field+",[i]) }\n"
+    }
+    let params: List[String] = []
+    let args: List[String] = []
+    let values: List[String] = []
+    var find = ""
+    var insert = ""
+    var lookup = "self.index"
+    var target = "table.index"
+    for j in 0..t.primary.Len() {
+        let f = t.primary[j]
+        let k = "key"+j.ToString()
+        let v = "row."+f.field
+        params.Push(k+": "+LinType(f.kind))
+        args.Push(k)
+        values.Push(v)
+        if j+1 == t.primary.Len() {
+            find += "        "+lookup+".Get("+k+")\n"
+            insert += "        "+target+".Set("+v+",i)\n"
+        } else {
+            let next = "level"+j.ToString()
+            find += "        let "+next+" = try "+lookup+".Get("+k+")\n"
+            insert += "        let "+next+" = match "+target+".Get("+v+") {\n"
+            insert += "            .Some(existing) => existing\n"
+            insert += "            .None => {\n                let child: "+IndexType(t,j+1)+" = Map.New()\n                "+target+".Set("+v+",child)\n                child\n            }\n        }\n"
+            lookup = next
+            target = next
+        }
+    }
+    let signature = "self,"+String.Join(params,",")
+    let arguments = String.Join(args,",")
+    src += "}\n\ndef "+index+" {\n    @NoGC\n    pub fun Count(self) -> I64 { self.rows.Len() }\n"
+    src += "    @NoGC\n    fun Position("+signature+") -> ?I64 {\n"+find+"    }\n"
+    src += "    @NoGC\n    pub fun Has("+signature+") -> Bool { (self.Position("+arguments+") ?? -1) >= 0 }\n"
+    src += "    @NoGC\n    pub fun At(self,i: I64) -> ?"+name+" {\n        if i < 0 || i >= self.rows.Len() { return .None }\n        .Some(self.rows[i])\n    }\n"
+    src += "    @NoGC\n    pub fun Get("+signature+") -> ?"+name+" { self.At(self.Position("+arguments+") ?? -1) }\n"+methods
+    if t.fallback != "" {
+        src += "    @NoGC\n    pub fun Text(self,id: String,locale: String) -> String {\n        if let .Some(row) = self.Get(id) {\n"
+        for j in 1..fields.Len() {
+            let f = fields[j]
+            src += "            if locale == "+Quote(f.name)+" && row."+f.field+" != \"\" { return row."+f.field+" }\n"
+        }
+        src += "            return row."+Camel(t.fallback)+"\n        }\n        id\n    }\n"
+    }
     src += "    pub fun All(self) -> List["+name+"] {\n        let copy: List["+name+"] = []\n        for row in self.rows { copy.Push(row) }\n        copy\n    }\n}\n\n"
     src += "fun Decode"+name+"(data: String, table: "+index+") -> Bool {\n    var r = Reader{data:data;pos:69}\n    let count = r.Int()\n    if count < 0 || count > (data.Len()-77)/"+(8*fields.Len()).ToString()+" { return false }\n"
     src += "    for i in 0..count {\n        let row = "+name+"{\n"
-    for f in fields {
-        let method = if f.kind == "int" { "Int" } else if f.kind == "string" { "Text" } else if f.kind == "bool" { "Boolean" } else { "Decimal" }
-        src += "            "+f.field+": r."+method+"()\n"
-    }
-    src += "        }\n        if !r.valid || table.Has(row."+pk.field+") { return false }\n"
-    if pk.kind == "string" { src += "        if row."+pk.field+" == \"\" { return false }\n" }
+    for f in fields { src += "            "+f.field+": "+ReadExpr(json.JsonValue.Parse(f.shape))+"\n" }
+    src += "        }\n        if !r.valid || table.Has("+String.Join(values,",")+") { return false }\n"
+    for k in t.primary { if k.kind == "string" { src += "        if row."+k.field+" == \"\" { return false }\n" } }
+    if t.fallback != "" { src += "        if row."+Camel(t.fallback)+" == \"\" { return false }\n" }
     for f in fields {
         if f.kind == "int" {
             src += "        if row."+f.field+" < "+f.low.ToString()+" || row."+f.field+" > "+f.high.ToString()+" { return false }\n"
         }
     }
-    src += "        table.index.Set(row."+pk.field+",i)\n        table.rows.Push(row)\n    }\n    r.valid && r.pos == data.Len()\n}\n"
+    src += insert+append+"        table.rows.Push(row)\n    }\n    r.valid && r.pos == data.Len()\n}\n"
     src
 }
 
 fun EntryCode(tables: List[Table]) -> String {
     let names: List[String] = []
+    let seen: Map[String,String] = Map.New()
+    var shapes = ""
     var fields = ""
     var data = ""
     var refs = ""
     for t in tables {
         if !t.fields[0].group.Contains("c") { continue }
+        for f in ClientFields(t) { shapes += EmitShape(json.JsonValue.Parse(f.shape),seen) }
         let id = Quote(t.id)
         names.Push(id)
         fields += "    pub let "+t.field+": "+t.rowType+"Table = "+t.rowType+"Table{}\n"
@@ -60,7 +179,7 @@ fun EntryCode(tables: List[Table]) -> String {
             }
         }
     }
-    var src = "//! Generated Lin configuration snapshot.\nimport std.json\n\npub struct Tables {\n    pub let release: String\n"+fields+"}\n\n"
+    var src = "//! Generated Lin configuration snapshot.\nimport std.json\n\n"+shapes+"pub struct Tables {\n    pub let release: String\n"+fields+"}\n\n"
     src += "pub fun Names() -> List[String] { ["+String.Join(names,",")+"] }\n\n"
     src += "pub fun Load(catalog: String, files: Map[String,String]) -> ?^Tables {\n    let doc = json.JsonValue.Parse(catalog)\n    let release = Field(doc,\"release\")\n"
     src += "    if Number(doc,\"format_version\") != 1 || Field(doc,\"target\") != \"client\" || !ValidRelease(catalog,release) { return .None }\n"

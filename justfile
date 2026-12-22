@@ -19,6 +19,22 @@ build:
 export $CLIENT="" $XLSX="" $SERVER="" $CONFIG="": build
     bin\lin_config.exe export
 
+# Wait for two identical scans and re-export after an Excel save.
+[arg("CLIENT", long="client")]
+[arg("XLSX", long="xlsx")]
+[arg("SERVER", long="server")]
+[arg("CONFIG", long="config")]
+watch $CLIENT="" $XLSX="" $SERVER="" $CONFIG="": build
+    bin\lin_config.exe watch
+
+# Create isolated workbooks for the advanced configuration examples.
+demo: build
+    bin\lin_config.exe demo
+
+# 创建含注释页和两张关联表的独立样例。
+demo-sheets: build
+    bin\lin_config.exe demo-sheets
+
 sample: build
     bin\lin_config.exe sample
 

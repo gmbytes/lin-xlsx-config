@@ -4,7 +4,7 @@ import std.os
 import std.json
 import std.strings
 
-fun Object(raw: String, file: String) -> ^json.JsonValue {
+fun Compact(raw: String) -> String {
     let compact = StringBuilder.New()
     var quoted = false
     var escaped = false
@@ -15,8 +15,12 @@ fun Object(raw: String, file: String) -> ^json.JsonValue {
         escaped = quoted && c == 92 && !escaped
         compact.AppendByte(c)
     }
+    compact.Build()
+}
+
+fun Object(raw: String, file: String) -> ^json.JsonValue {
     let value = json.JsonValue.Parse(raw)
-    Check(raw.IsValidUtf8() && raw.Trim().StartsWith("{") && compact.Build() == value.Stringify(),file+" invalid JSON")
+    Check(raw.IsValidUtf8() && raw.Trim().StartsWith("{") && Compact(raw) == value.Stringify(),file+" invalid JSON")
     value
 }
 
@@ -155,7 +159,7 @@ fun Export() {
     Check(fs.Exists(game+"/game.json"),"Missing "+game+"/game.json")
     let manifest = json.JsonValue.Parse(Read(game+"/game.json"))
     Check(manifest.Stringify().StartsWith("{"),"Invalid game.json")
-    let tables = Load(dir,config.Get("tables"))
+    let tables = Load(dir,config)
     let out = Generate(tables)
     Verify(out)
     Publish(out,client,serverDir)

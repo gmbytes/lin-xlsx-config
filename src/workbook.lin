@@ -5,9 +5,11 @@ import std.fs
 struct SheetRow {
     line: I64
     cells: Map[I64,String] = Map.New()
+    invalid: Set[I64] = Set.New()
 }
 
 struct Worksheet {
+    tab: String
     name: String
     rows: List[SheetRow] = []
 }
@@ -153,9 +155,9 @@ fun Column(cell: String) -> I64 {
     n
 }
 
-fun Sheet(name: String, data: String, shared: List[String]) -> Worksheet {
+fun Sheet(name: String, tab: String, data: String, shared: List[String]) -> Worksheet {
     var xml = Xml{data:data}
-    let sheet = Worksheet{name:name}
+    let sheet = Worksheet{name:name;tab:tab}
     var row = SheetRow{line:0}
     var value = ""
     var kind = ""
@@ -169,7 +171,8 @@ fun Sheet(name: String, data: String, shared: List[String]) -> Worksheet {
             cell = xml.Attr("r")
             kind = xml.Attr("t")
         }
-        if tag == "f" || (tag == "c" && kind == "e") { Check(false,name+"!"+cell+" formula/error not supported") }
+        // Decide after reading ##type. Comments may contain formulas or Excel errors.
+        if tag == "f" || (tag == "c" && kind == "e") { row.invalid.Add(Column(cell)) }
         if tag == "/v" || tag == "/t" { value += Unescape(xml.text) }
         if tag == "/c" && value != "" {
             if kind == "s" {
@@ -181,14 +184,34 @@ fun Sheet(name: String, data: String, shared: List[String]) -> Worksheet {
             Check(!row.cells.Has(col),name+"!"+cell+" duplicate cell")
             row.cells.Set(col,value)
         }
-        if tag == "/row" && row.cells.Len() > 0 { sheet.rows.Push(row) }
+        if tag == "/row" && (row.cells.Len() > 0 || row.invalid.Len() > 0) { sheet.rows.Push(row) }
         if tag == "/worksheet" { closed = true }
     }
     Check(closed,name+" incomplete worksheet")
     sheet
 }
 
-fun Workbook(file: String, selected: String) -> Worksheet {
+fun CommentMarker(raw: String) -> Bool {
+    let name = raw.Trim().ToLower()
+    name == "comment" || name == "#comment" || name == "##comment"
+}
+
+fun CommentTab(raw: String) -> Bool {
+    let name = raw.Trim().ToLower()
+    CommentMarker(name) || name.StartsWith("comment_") || name.StartsWith("comment ") ||
+        name.StartsWith("comment-") || name.EndsWith("_comment")
+}
+
+fun CheckTab(file: String, tab: String) {
+    let error = file+"!"+tab+" expected an English sheet name, e.g. HeroLevel"
+    Check(tab.Len() > 0 && tab.Len() <= 31 && tab.ByteAt(0).IsAsciiAlpha(),error)
+    for i in 1..tab.Len() {
+        let c = tab.ByteAt(i)
+        Check(c.IsAsciiAlnum() || c == b'_',error)
+    }
+}
+
+fun Workbook(file: String) -> List[Worksheet] {
     let parts = ZipParts(file)
     let shared = if parts.Has("xl/sharedStrings.xml") { Shared(Part(file,parts,"xl/sharedStrings.xml")) } else { List[String].New() }
     var links = Xml{data:Part(file,parts,"xl/_rels/workbook.xml.rels")}
@@ -199,22 +222,27 @@ fun Workbook(file: String, selected: String) -> Worksheet {
         targets.Set(links.Attr("Id"), if path.StartsWith("/") { path.Slice(1,path.Len()) } else { "xl/"+path })
     }
     var book = Xml{data:Part(file,parts,"xl/workbook.xml")}
-    var result = Worksheet{name:""}
+    let result: List[Worksheet] = []
+    let tabs: Set[String] = Set.New()
     for book.Next() {
         if book.tag != "sheet" { continue }
         let name = book.Attr("name")
-        if selected != "" && name != selected { continue }
+        if CommentTab(name) { continue }
+        CheckTab(file,name)
+        Check(!tabs.Has(name.ToLower()),file+" duplicate sheet "+name)
+        tabs.Add(name.ToLower())
         let target = targets.GetOr(book.Attr("r:id"),"")
-        if target == "" { continue }
-        let sheet = Sheet(file+"!"+name,Part(file,parts,target),shared)
+        Check(target != "",file+"!"+name+" missing worksheet relationship")
+        let sheet = Sheet(file+"!"+name,name,Part(file,parts,target),shared)
+        var found = false
+        var partial = false
         for row in sheet.rows {
-            if row.cells.GetOr(1,"").Trim() == "##var" {
-                Check(result.name == "",file+" multiple ##var sheets: "+result.name+" and "+name)
-                result = sheet
-                break
-            }
+            let marker = row.cells.GetOr(1,"").Trim()
+            if marker == "##var" { found = true }
+            if marker == "##type" || marker == "##group" { partial = true }
         }
+        Check(found || !partial,sheet.name+" missing ##var")
+        if found { result.Push(sheet) }
     }
-    Check(result.name != "",file+" missing ##var sheet "+selected)
     result
 }

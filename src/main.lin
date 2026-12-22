@@ -9,7 +9,7 @@ fun RejectCase(root: String, rows: List[String], error: String) {
     let dst = root+"/game/bin/config"
     let oldCatalog = Read(dst+"/data/catalog.json")
     let oldServer = Read(root+"/server/config.json")
-    SampleFile(root+"/input/upgrades.xlsx",rows)
+    SampleFile(root+"/input/upgrades.xlsx","Upgrade",rows)
     var child = process.Command.New("bin/lin_config.exe")
     child.Arg("export")
     child.Env("CONFIG",root+"/export.json")
@@ -46,7 +46,7 @@ fun Test() {
     RejectCase(root,["##var|id|price","##type|int|int#(range=[1,3])","##group|cs|cs","|1|4"],"outside")
     Println("PASS invalid key, reference, type, range, naming collision and unchanged outputs")
     Samples(root+"/input","16")
-    SampleFile(root+"/input/scalars.xlsx",["##var|id|is_ok|unit_price|label","##type|string|bool|float|string","##group|cs|cs|cs|c","|001a|TRUE|1.25|A & B"])
+    SampleFile(root+"/input/scalars.xlsx","Scalar",["##var|id|is_ok|unit_price|label","##type|string|bool|float|string","##group|cs|cs|cs|c","|001a|TRUE|1.25|A & B"])
     let scalars = Generate(Load(root+"/input",opts))
     Verify(scalars)
     Check(scalars.files.GetOr("src/scalars.lin","").Contains("pub let isOk: Bool"),"Lin field naming")
@@ -59,7 +59,13 @@ fun Test() {
 pub fun Main() -> I64 {
     let args = os.Args()
     Check(args.Len() == 2,"Use just export")
-    if args[1] == "test" { Test() } else if args[1] == "sample" {
+    let command = args[1]
+    if command == "watch" { Watch(); return 0 }
+    if command == "scan" { Println(Fingerprint()); return 0 }
+    if command == "demo" { Demo("bin/demo",false); return 0 }
+    if command == "demo-sheets" { SheetsDemo("bin/demo-sheets",false); return 0 }
+    if command == "test" { Test(); AdvancedTest(); SheetsTest(); return 0 }
+    if command == "sample" {
         let dir = "../comm/xlsx"
         _ = Io(fs.EnsureDir(dir))
         let files: List[String] = []
@@ -67,6 +73,6 @@ pub fun Main() -> I64 {
         Check(files.Len() == 0 && !fs.Exists("../comm/export.json"),"Existing comm data, refusing to overwrite")
         Samples(dir,"12")
         Write("../comm/export.json","{\n  \"xlsx\": \"./xlsx\",\n  \"client\": \"../godot-lin/examples/tower\",\n  \"server\": \"../godot-lin-config/bin/server\"\n}\n")
-    } else { Export() }
+    } else { Check(args[1] == "export","Unknown command"); Export() }
     0
 }

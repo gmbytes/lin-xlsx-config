@@ -1,0 +1,96 @@
+//! Real XLSX fixtures and round-trip checks, isolated from comm/ and the games.
+import std.fs
+import std.json
+import std.os
+import std.strings
+import server
+
+fun Demo(root: String, test: Bool) {
+    if !test { Check(!fs.Exists(root),"Demo directory exists; refusing to replace "+root) }
+    let dir = root+"/xlsx/"
+    Write(root+"/game/game.json","{}")
+    Write(root+"/export.json","""
+{
+  "xlsx": "./xlsx",
+  "client": "./game",
+  "server": "./server",
+  "enums": {"Quality": ["Common", "Rare", "Epic"]},
+  "structs": {
+    "Reward": {"item_id":"int", "count":"int"},
+    "Bundle": {"gold":"int", "drops":"Reward[]"}
+  },
+  "tables": {
+    "levels.xlsx": {"key":["hero_id","level"], "indexes":["hero_id","title"]},
+    "texts.xlsx": {"fallback":"zh_cn"}
+  }
+}
+""")
+    SampleFile(dir+"texts.xlsx","Text",["##var|id|zh_cn|en","##type|string|string|string","##group|c|c|c","|wind|风之子|Wind","|fire|火之子|"])
+    Levels(root,"Rare",2)
+    Println("Example: "+root+"/export.json")
+}
+
+fun Levels(root: String, quality: String, amount: I64) {
+    SampleFile(root+"/xlsx/levels.xlsx","Level",[
+        "##var|level|hero_id|title|quality|skills|rewards|bonus",
+        "##type|int|int|string#loc=texts|Quality|int[]|Reward[]|Bundle",
+        "##group|cs|cs|c|cs|cs|cs|cs",
+        "|1|101|wind|"+quality+"|[7,8]|[{\"item_id\":1001,\"count\":"+amount.ToString()+"}]|{\"gold\":20,\"drops\":[{\"item_id\":1002,\"count\":1}]}",
+        "|2|101|wind|Epic|[]|[]|{\"gold\":30,\"drops\":[]}",
+        "|1|102|fire|Common|[9]|[]|{\"gold\":10,\"drops\":[]}"
+    ])
+}
+
+fun RejectLevel(root: String, rows: List[String], expected: String) {
+    let catalog = root+"/game/bin/config/data/catalog.json"
+    let old = Read(catalog)
+    let serverFile = root+"/server/config.json"
+    let oldServer = Read(serverFile)
+    let sheet = ["##var|hero_id|level|title|rewards","##type|int|int|string#loc=texts|Reward[]","##group|cs|cs|c|cs"]
+    for row in rows { sheet.Push(row) }
+    SampleFile(root+"/xlsx/levels.xlsx","Level",sheet)
+    let result = Worker("export",root+"/export.json")
+    Check(!result.Success() && result.stdout.Contains(expected),"Expected "+expected+" got "+result.stdout+result.stderr)
+    Check(old == Read(catalog) && oldServer == Read(serverFile),"Invalid workbook replaced published output")
+}
+
+fun AdvancedTest() {
+    let root = "bin/advanced"
+    Demo(root,true)
+    let config = root+"/export.json"
+    let settings = Object(Read(config),config)
+    let output = Generate(Load(root+"/xlsx",settings))
+    Verify(output)
+    Write("bin/verify/src/main.lin",Read("tests/advanced.lin"))
+    _ = Run(os.Env("CONFIG_LIN"),["build","bin/verify","-o","bin/advanced/probe.exe"])
+    Check(Run("bin/advanced/probe.exe",[]).Trim() == "PASS","Advanced reader failed")
+    Check(!output.serverJson.Contains("wind") && !output.serverJson.Contains("title"),"Client locale leaked to server")
+    if let .Some(snapshot) = server.Load(output.serverJson) {
+        let parts = [box json.JsonValue.Int(101),box json.JsonValue.Int(1)]
+        if let .Some(row) = snapshot.GetParts("levels",parts) {
+            Check(Field(row,"quality") == "Rare" && row.Get("bonus").Get("gold").Stringify() == "20","Server struct")
+        } else { Check(false,"Missing composite key") }
+        Check(snapshot.By("levels","hero_id",parts[0]).Len() == 2,"Server index")
+    } else { Check(false,"Invalid server output") }
+    if let .Some(_) = server.Load(output.serverJson.Replace("\"quality\":\"Rare\"","\"quality\":\"Unknown\"")) {
+        Check(false,"Server accepted bad enum")
+    }
+    if let .Some(_) = server.Load(output.serverJson.Replace("\"count\":2","\"count\":false")) {
+        Check(false,"Server accepted malformed reward")
+    }
+    var state = WatchState{}
+    Check(!Poll(var state,config) && Poll(var state,config) && !Poll(var state,config),"Debounced initial export")
+    let published = root+"/game/bin/config/data/catalog.json"
+    let first = Read(published)
+    RejectLevel(root,["|101|1|wind|[]","|101|1|fire|[]"],"duplicate or empty key")
+    RejectLevel(root,["|101|1|absent|[]"],"missing texts key absent")
+    RejectLevel(root,["|101|1|wind|[{\"item_id\":1002}]"],"invalid Reward[]")
+    RejectLevel(root,["|101|1|wind|[{\"item_id\":1002,\"count\":\"bad\"}]"],"invalid Reward[]")
+    RejectLevel(root,["|101|1|wind|[1,2]"],"invalid Reward[]")
+    Levels(root,"Unknown",2)
+    Check(!Poll(var state,config) && !Poll(var state,config) && Read(published) == first,"Reject invalid enum and keep snapshot")
+    Levels(root,"Rare",3)
+    Check(!Poll(var state,config) && Poll(var state,config) && Read(published) != first,"Recover after correction")
+    Check(Field(Object(first,published),"reader_hash") == Field(Object(Read(published),published),"reader_hash"),"Data changed schema")
+    Println("PASS typed nested arrays, enum, composite keys, indexes, locale, NoGC, watch and recovery")
+}

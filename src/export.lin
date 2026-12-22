@@ -8,6 +8,28 @@ fun PutInt(out: StringBuilder, n: I64) {
     for i in 0..8 { out.AppendByte((n >> (8*i)) as U8) }
 }
 
+fun PutValue(out: StringBuilder, shape: ^json.JsonValue, value: ^json.JsonValue) {
+    if let .Str(kind) = *shape {
+        if kind == "float" {
+            let n = value.AsFloat() ?? 0.0
+            PutInt(out,unsafe { mem.BitCast[I64,F64](n) })
+        } else if let .Int(n) = *value { PutInt(out,n) } else if let .Bool(b) = *value { PutInt(out,if b { 1 } else { 0 }) } else if let .Str(s) = *value { PutInt(out,s.Len()); out.Append(s) }
+        return
+    }
+    if let .Arr(items) = *value {
+        PutInt(out,items.Len())
+        let elem = shape.Get("array")
+        for item in items { PutValue(out,elem,item) }
+    } else if let .Obj(fields) = *shape.Get("fields") {
+        for f in fields { PutValue(out,f.val,value.Get(f.key)) }
+    } else if let .Arr(labels) = *shape.Get("values") {
+        for i in 0..labels.Len() {
+            if labels[i].Stringify() == value.Stringify() { PutInt(out,i); return }
+        }
+        Check(false,"invalid enum in encoder")
+    }
+}
+
 fun Encode(t: Table) -> String {
     let out = StringBuilder.New()
     let fields = ClientFields(t)
@@ -16,7 +38,7 @@ fun Encode(t: Table) -> String {
     for row in t.rows {
         for f in fields {
             let v = Value(f,row,t.file)
-            if f.kind == "int" { PutInt(out,Integer(v,t.file)) } else if f.kind == "bool" {
+            if !Scalar(f.kind) { PutValue(out,json.JsonValue.Parse(f.shape),json.JsonValue.Parse(v)) } else if f.kind == "int" { PutInt(out,Integer(v,t.file)) } else if f.kind == "bool" {
                 PutInt(out,if v == "true" { 1 } else { 0 })
             } else if f.kind == "float" {
                 let n = F64.Parse(v) ?? 0.0
@@ -37,7 +59,7 @@ fun JsonTable(t: Table, shared: Bool) -> String {
     for f in t.fields {
         if !f.group.Contains("s") || (shared && f.group != "cs") { continue }
         cols.Push(f)
-        types.Push(Quote(f.name)+":"+Quote(f.kind))
+        types.Push(Quote(f.name)+":"+f.shape)
         if f.target != "" { refs.Push(Quote(f.name)+":"+Quote(f.target)) }
     }
     let rows: List[String] = []
@@ -49,7 +71,12 @@ fun JsonTable(t: Table, shared: Bool) -> String {
         }
         rows.Push("{"+String.Join(values,",")+"}")
     }
-    Quote(t.id)+":{\"key\":"+Quote(t.fields[0].name)+",\"types\":{"+String.Join(types,",")+"},\"references\":{"+String.Join(refs,",")+"},\"rows\":["+String.Join(rows,",")+"]}"
+    let indexes: List[String] = []
+    for f in t.indexes {
+        if f.group.Contains("s") && (!shared || f.group == "cs") { indexes.Push(Quote(f.name)) }
+    }
+    let extra = if indexes.Len() == 0 { "" } else { ",\"indexes\":["+String.Join(indexes,",")+"]" }
+    Quote(t.id)+":{\"key\":"+KeyJson(t)+extra+",\"types\":{"+String.Join(types,",")+"},\"references\":{"+String.Join(refs,",")+"},\"rows\":["+String.Join(rows,",")+"]}"
 }
 
 struct Output {
@@ -81,7 +108,7 @@ fun Generate(tables: List[Table]) -> Output {
         let names = deps.Keys()
         names.Sort()
         var info = Quote(t.id)+":{\"file\":"+Quote(t.id+".lcfg")+",\"schema\":"+Quote(Schema(t))
-        info += ",\"key\":"+Quote(pk.name)+",\"key_type\":"+Quote(pk.kind)+",\"load\":\"startup\",\"deps\":["+String.Join(names,",")+"]"
+        info += ",\"key\":"+KeyJson(t)+",\"key_type\":"+Quote(if t.primary.Len()>1 { "composite" } else { pk.kind })+",\"load\":\"startup\",\"deps\":["+String.Join(names,",")+"]"
         info += ",\"size\":"+data.Len().ToString()+",\"version\":"+Quote(hash.Sha256Hex(data))+"}"
         descriptions.Push(info)
     }

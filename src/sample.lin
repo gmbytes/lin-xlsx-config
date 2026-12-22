@@ -6,12 +6,12 @@ const DOC_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 const SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 const REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
-fun SampleFile(output: String, rows: List[String]) {
-    let root = "bin/fixture"
-    Write(root+"/[Content_Types].xml","<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>")
-    Write(root+"/_rels/.rels","<Relationships xmlns=\""+REL_NS+"\"><Relationship Id=\"rId1\" Type=\""+DOC_NS+"/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
-    Write(root+"/xl/workbook.xml","<workbook xmlns=\""+SHEET_NS+"\" xmlns:r=\""+DOC_NS+"\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
-    Write(root+"/xl/_rels/workbook.xml.rels","<Relationships xmlns=\""+REL_NS+"\"><Relationship Id=\"rId1\" Type=\""+DOC_NS+"/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>")
+struct SampleTab {
+    name: String
+    rows: List[String]
+}
+
+fun SampleXml(rows: List[String]) -> String {
     var xml = "<worksheet xmlns=\""+SHEET_NS+"\"><sheetData>"
     var line = 0
     for row in rows {
@@ -29,15 +29,40 @@ fun SampleFile(output: String, rows: List[String]) {
         }
         xml += "</row>"
     }
-    Write(root+"/xl/worksheets/sheet1.xml",xml+"</sheetData></worksheet>")
-    _ = Run("tar.exe",["-a","-cf","bin/book.zip","-C",root,"[Content_Types].xml","_rels","xl"])
+    xml+"</sheetData></worksheet>"
+}
+
+fun SampleBook(output: String, tabs: List[SampleTab]) {
+    let root = "bin/fixture"
+    Write(root+"/_rels/.rels","<Relationships xmlns=\""+REL_NS+"\"><Relationship Id=\"rId1\" Type=\""+DOC_NS+"/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    var types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+    var book = "<workbook xmlns=\""+SHEET_NS+"\" xmlns:r=\""+DOC_NS+"\"><sheets>"
+    var links = "<Relationships xmlns=\""+REL_NS+"\">"
+    let args = ["-a","-cf","bin/book.zip","-C",root,"[Content_Types].xml","_rels","xl/workbook.xml","xl/_rels/workbook.xml.rels"]
+    for j in 0..tabs.Len() {
+        let id = (j+1).ToString()
+        let part = "worksheets/sheet"+id+".xml"
+        types += "<Override PartName=\"/xl/"+part+"\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        book += "<sheet name=\""+tabs[j].name+"\" sheetId=\""+id+"\" r:id=\"rId"+id+"\"/>"
+        links += "<Relationship Id=\"rId"+id+"\" Type=\""+DOC_NS+"/worksheet\" Target=\""+part+"\"/>"
+        Write(root+"/xl/"+part,SampleXml(tabs[j].rows))
+        args.Push("xl/"+part)
+    }
+    Write(root+"/[Content_Types].xml",types+"</Types>")
+    Write(root+"/xl/workbook.xml",book+"</sheets></workbook>")
+    Write(root+"/xl/_rels/workbook.xml.rels",links+"</Relationships>")
+    _ = Run("tar.exe",args)
     Write(output,Read("bin/book.zip"))
 }
 
+fun SampleFile(output: String, name: String, rows: List[String]) {
+    SampleBook(output,[SampleTab{name:name;rows:rows}])
+}
+
 fun Samples(dir: String, damage: String) {
-    SampleFile(dir+"/towers.xlsx",["##var|id|name|damage|audit_limit","##type|int|string|int#(range=[1,10000])|int","##group|cs|c|cs|s","##comment|防御塔|名称|基础伤害|上限","|0|风塔|"+damage+"|100","|1|火塔|15|120","|2|冰塔|28|200"])
-    SampleFile(dir+"/upgrades.xlsx",["##var|id|tower_id","##type|int|int#ref=towers","##group|cs|cs","|101|0"])
-    SampleFile(dir+"/items.xlsx",["##var|id|name|price","##type|int|string|int","##group|cs|c|cs","|1002|铁剑|200","|1003|银剑|300"])
+    SampleFile(dir+"/towers.xlsx","Tower",["##var|id|name|damage|audit_limit","##type|int|string|int#(range=[1,10000])|int","##group|cs|c|cs|s","##comment|防御塔|名称|基础伤害|上限","|0|风塔|"+damage+"|100","|1|火塔|15|120","|2|冰塔|28|200"])
+    SampleFile(dir+"/upgrades.xlsx","Upgrade",["##var|id|tower_id","##type|int|int#ref=towers","##group|cs|cs","|101|0"])
+    SampleFile(dir+"/items.xlsx","Item",["##var|id|name|price","##type|int|string|int","##group|cs|c|cs","|1002|铁剑|200","|1003|银剑|300"])
 }
 
 fun Address(col: I64, row: I64) -> String {

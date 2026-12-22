@@ -1,0 +1,39 @@
+import cfg
+import std.fs
+
+@NoGC
+fun Inspect(tables: ^cfg.Tables) -> Bool {
+    let levels = tables.levels
+    if !levels.Has(101,1) || levels.Has(102,2) || levels.Count() != 3 { return false }
+    if levels.CountByHeroId(101) != 2 || levels.CountByTitle("fire") != 1 { return false }
+    if let .Some(second) = levels.ByHeroId(101,1) {
+        if second.level != 2 || second.skills.Count() != 0 { return false }
+    } else { return false }
+    if let .Some(_) = levels.ByHeroId(101,2) { return false }
+    if let .Some(row) = levels.Get(101,1) {
+        if row.quality != cfg.Quality.Rare || (row.skills.At(1) ?? 0) != 8 { return false }
+        if let .Some(drop) = row.rewards.At(0) {
+            if drop.itemId != 1001 || drop.count != 2 { return false }
+        } else { return false }
+        if let .Some(drop) = row.bonus.drops.At(0) {
+            if drop.itemId != 1002 || row.bonus.gold != 20 { return false }
+        } else { return false }
+        if tables.texts.Text(row.title,"en") != "Wind" { return false }
+    } else { return false }
+    tables.texts.Text("fire","en") == "火之子" && tables.texts.Text("wind","fr") == "风之子" &&
+        tables.texts.Text("missing","en") == "missing"
+}
+
+pub fun Main() -> I64 {
+    let root = "bin/verify/cfg/data/"
+    let files: Map[String,String] = Map.New()
+    for id in cfg.Names() {
+        if let .Ok(raw) = fs.ReadText(root+id+".lcfg") { files.Set(id,raw) }
+    }
+    if let .Ok(doc) = fs.ReadText(root+"catalog.json") {
+        if let .Some(tables) = cfg.Load(doc,files) {
+            if Inspect(tables) { Println("PASS"); return 0 }
+        }
+    }
+    1
+}

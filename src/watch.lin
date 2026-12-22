@@ -1,0 +1,72 @@
+//! The watcher owns no game state. Each scan/export is an isolated CLI invocation:
+//! a transient Excel file lock or validation error must not kill the session.
+import std.fs
+import std.hash
+import std.os
+import std.process
+import std.strings
+import std.time
+
+fun Fingerprint() -> String {
+    let root = Io(os.Cwd()).Replace("\\","/")
+    let path = Resolve(root,Default(os.Env("CONFIG"),"../comm/export.json"))
+    Check(os.Env("CONFIG") == "" || fs.Exists(path),"Missing "+path)
+    let raw = if fs.Exists(path) { Read(path) } else { "{}" }
+    let dir = Setting("xlsx",Object(raw,path),Parent(path),root,"../comm/xlsx")
+    let files: List[String] = []
+    Books(dir,files)
+    let parts = [hash.Sha256Hex(raw)]
+    for file in files {
+        Check(Io(fs.Stat(file)).size <= 67108864,file+" exceeds 64 MiB")
+        parts.Push(Quote(file)+":"+hash.Sha256Hex(Read(file)))
+    }
+    hash.Sha256Hex(String.Join(parts,"\n"))
+}
+
+struct WatchState {
+    pending: String = ""
+    attempted: String = ""
+    error: String = ""
+    retries: I64 = 0
+}
+
+fun Worker(action: String, config: String) -> process.Output {
+    var cmd = process.Command.New("bin/lin_config.exe")
+    cmd.Arg(action)
+    if config != "" { cmd.Env("CONFIG",config) }
+    Io(cmd.Output())
+}
+
+fun Poll(var state: WatchState, config: String) -> Bool {
+    let scan = Worker("scan",config)
+    let stamp = scan.stdout.Trim()
+    if !scan.Success() || stamp.Len() != 64 {
+        let message = scan.stdout+scan.stderr
+        if state.error != message { Println(message.Trim()) }
+        state.error = message
+        state.pending = ""
+        return false
+    }
+    state.error = ""
+    if stamp != state.pending {
+        state.pending = stamp
+        state.retries = 0
+        return false
+    }
+    if stamp == state.attempted { return false }
+    let result = Worker("export",config)
+    Println((result.stdout+result.stderr).Trim())
+    if result.Success() || state.retries >= 2 {
+        state.attempted = stamp
+    } else { state.retries += 1 }
+    result.Success()
+}
+
+fun Watch() {
+    Println("Watching XLSX and config. Ctrl+C to stop. Close this process before a manual export.")
+    var state = WatchState{}
+    for true {
+        _ = Poll(var state,os.Env("CONFIG"))
+        time.SleepMillis(750)
+    }
+}

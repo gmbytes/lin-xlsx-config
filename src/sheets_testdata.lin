@@ -1,0 +1,77 @@
+//! A multi-sheet workbook published separately from the Tower examples.
+import std.fs
+
+fun HeroBook(root: String, note: String) {
+    let heroes = SampleTab{name:"Hero";rows:[
+        "##var|id|name|说明|notes|developer|comment|hp",
+        "##type|int|string|comment||string|int|int",
+        "##group|cs|c|||comment|s|cs",
+        "##comment|编号|名字|备注|草稿|备注|备注|生命",
+        "##comment|可以重复填写说明",
+        "|101|骑士|"+note+"|untyped|ignored|not a number|500",
+        "|||only a note",
+        "comment|101|skip row",
+        "|102|弓手|"+note+"||||300"
+    ]}
+    let ranks = SampleTab{name:"HeroLevel";rows:[
+        "##var|hero_id|level|attack",
+        "##type|int#ref=heroes|int|int",
+        "##group|cs|cs|cs",
+        "|101|1|12",
+        "|101|2|18"
+    ]}
+    SampleBook(root+"/xlsx/battle.xlsx",[
+        SampleTab{name:"Comment";rows:["##var|not a config",note]},
+        heroes,
+        SampleTab{name:"comment_notes";rows:["##group|invalid"]},
+        ranks
+    ])
+}
+
+fun SheetsDemo(root: String, test: Bool) {
+    if !test { Check(!fs.Exists(root),"Example exists; refusing to replace "+root) }
+    Write(root+"/game/game.json","{}")
+    Write(root+"/export.json","""
+{
+  "xlsx": "./xlsx",
+  "client": "./game",
+  "server": "./server",
+  "tables": {
+    "battle.xlsx#Hero": {"id":"heroes"},
+    "battle.xlsx#HeroLevel": {"key":["hero_id","level"], "indexes":["hero_id"]}
+  }
+}
+""")
+    HeroBook(root,"策划备注")
+    Println("Example: "+root+"/export.json")
+}
+
+fun SheetsTest() {
+    let root = "bin/sheets-test"
+    SheetsDemo(root,true)
+    let path = root+"/export.json"
+    let cfg = Object(Read(path),path)
+    let out = Generate(Load(root+"/xlsx",cfg))
+    Verify(out)
+    let hero = out.files.GetOr("src/heroes.lin","")
+    let level = out.files.GetOr("src/heroLevel.lin","")
+    Check(hero.Contains("pub struct Hero {") && hero.Contains("pub let hp: I64") &&
+        level.Contains("pub struct HeroLevel {") && level.Contains("CountByHeroId"),"Sheet names or settings")
+    for word in ["说明","策划备注","notes","developer","comment","only a note","untyped","not a number"] {
+        Check(!hero.Contains(word) && !out.serverJson.Contains(word),"Comment leak "+word)
+    }
+    HeroBook(root,"new annotation")
+    let again = Generate(Load(root+"/xlsx",cfg))
+    Check(out.release == again.release && out.serverJson == again.serverJson,"Comments changed output")
+    let extra = root+"/xlsx/extra.xlsx"
+    for tab in ["英雄","2Hero","Hero Name","Hero-Name","Hero"] {
+        SampleFile(extra,tab,["##var|id","##type|int","##group|cs","|1"])
+        let result = Worker("export",path)
+        Check(!result.Success() && result.stdout.Contains(if tab == "Hero" { "collides" } else { "English sheet name" }),result.stdout)
+    }
+    _ = Io(fs.Remove(extra))
+    // Formula and error checks run after column selection, even without a cached value.
+    let sheet = Sheet("test!Formula","Formula","<worksheet><sheetData><row r=\"4\"><c r=\"C4\"><f>1+2</f></c><c r=\"D4\" t=\"e\"><v>#DIV/0!</v></c></row></sheetData></worksheet>",[])
+    Check(sheet.rows[0].invalid.Has(3) && sheet.rows[0].invalid.Has(4),"Missing formula/error markers")
+    Println("PASS multiple sheets, exact row types, ignored sheets/rows/columns, stable release, invalid names and collisions")
+}

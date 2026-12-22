@@ -1,0 +1,107 @@
+//! Resolve the schema once, before opening any output. Never emit unchecked names as Lin code.
+import std.json
+import std.strings
+
+fun NamesOf(doc: ^json.JsonValue, at: String) -> List[String] {
+    let out: List[String] = []
+    let seen: Set[String] = Set.New()
+    match *doc {
+        .Arr(values) => {
+            for item in values {
+                if let .Str(s) = *item {
+                    Check(s != "" && !seen.Has(s),at+" duplicate or empty name "+s)
+                    seen.Add(s)
+                    out.Push(s)
+                } else { Check(false,at+" expected strings") }
+            }
+        }
+        _ => { Check(false,at+" expected a list") }
+    }
+    out
+}
+
+fun KeyNames(opt: ^json.JsonValue, file: String) -> List[String] {
+    let key = opt.Get("key")
+    if let .Null = *key { return ["id"] }
+    if let .Str(name) = *key { return [name] }
+    let keys = NamesOf(key,file+" key")
+    Check(keys.Len() >= 2 && keys.Len() <= 8,file+" use 2..8 fields for a composite key")
+    keys
+}
+
+fun Scalar(kind: String) -> Bool {
+    kind == "int" || kind == "string" || kind == "float" || kind == "bool"
+}
+
+// Scalars keep the original wire type. Complex fields carry a self-contained descriptor.
+fun Describe(kind: String, config: ^json.JsonValue, source: String, depth: I64) -> String {
+    Check(depth <= 8,source+" recursive or too deeply nested type "+kind)
+    if Scalar(kind) { return Quote(kind) }
+    if kind.EndsWith("[]") {
+        return "{\"array\":"+Describe(kind.Slice(0,kind.Len()-2),config,source,depth+1)+"}"
+    }
+    let values = config.Get("enums").Get(kind)
+    let members = config.Get("structs").Get(kind)
+    Check(kind != "" && Pascal(kind) == kind,source+" expected PascalCase type "+kind)
+    if values.Stringify() != "null" {
+        Check(members.Stringify() == "null",source+" duplicate type "+kind)
+        let names = NamesOf(values,source+" "+kind)
+        Check(names.Len() > 0,source+" empty enum "+kind)
+        for n in names { Check(Pascal(n) == n,source+" expected PascalCase variant "+n) }
+        return "{\"enum\":"+Quote(kind)+",\"values\":"+values.Stringify()+"}"
+    }
+    let fields: List[String] = []
+    let seen: Set[String] = Set.New()
+    if let .Obj(entries) = *members {
+        for entry in entries {
+            let field = Camel(entry.key)
+            Check(!seen.Has(field),source+" duplicate member "+field)
+            seen.Add(field)
+            let ty = Field(members,entry.key)
+            fields.Push(Quote(entry.key)+":"+Describe(ty,config,source,depth+1))
+        }
+    }
+    Check(fields.Len() > 0,source+" unsupported type "+kind)
+    let shape = "{\"struct\":"+Quote(kind)+",\"fields\":{"+String.Join(fields,",")+"}}"
+    Check(shape.Len() <= 65536,source+" type description too large")
+    shape
+}
+
+fun KeyJson(t: Table) -> String {
+    if t.primary.Len() == 1 { return Quote(t.primary[0].name) }
+    let names: List[String] = []
+    for f in t.primary { names.Push(Quote(f.name)) }
+    "["+String.Join(names,",")+"]"
+}
+
+fun ValidateIndexes(t: Table, opt: ^json.JsonValue) {
+    let idx = opt.Get("indexes")
+    if idx.Stringify() != "null" {
+        for name in NamesOf(idx,t.file+" indexes") {
+            let before = t.indexes.Len()
+            for f in t.fields {
+                if f.name == name {
+                    Check(f.kind == "string" || f.kind == "int",t.file+" index needs int or string "+name)
+                    t.indexes.Push(f)
+                }
+            }
+            Check(t.indexes.Len() > before,t.file+" unknown index "+name)
+        }
+    }
+    if t.fallback != "" {
+        Check(t.primary.Len() == 1 && t.fields[0].kind == "string" && t.fields[0].group.Contains("c"),t.file+" localized rows need a visible string key")
+        var found = false
+        for i in 1..t.fields.Len() {
+            let f = t.fields[i]
+            if !f.group.Contains("c") { continue }
+            Check(f.kind == "string",t.file+" locale columns must be strings")
+            if f.name == t.fallback {
+                found = true
+                for row in t.rows {
+                    Check(Value(f,row,t.file).Trim() != "",t.file+"!"+Address(f.column,row.line)+" empty fallback translation")
+                }
+            }
+        }
+        Check(found,t.file+" missing fallback locale "+t.fallback)
+    }
+}
