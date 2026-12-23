@@ -50,7 +50,7 @@ fun RejectLevel(root: String, rows: List[String], expected: String) {
     for row in rows { sheet.Push(row) }
     SampleFile(root+"/xlsx/levels.xlsx","Level",sheet)
     let result = Worker("export",root+"/export.json")
-    Check(!result.Success() && result.stdout.Contains(expected),"Expected "+expected+" got "+result.stdout+result.stderr)
+    Check(!result.IsSuccess() && result.stdout.Contains(expected),"Expected "+expected+" got "+result.stdout+result.stderr)
     Check(old == Read(catalog) && oldServer == Read(serverFile),"Invalid workbook replaced published output")
 }
 
@@ -61,14 +61,21 @@ fun AdvancedTest() {
     let settings = Object(Read(config),config)
     let output = Generate(Load(root+"/xlsx",settings))
     Verify(output)
+    let raw = Read(config)
+    let reversed = raw.Replace("\"item_id\":\"int\", \"count\":\"int\"","\"count\":\"int\", \"item_id\":\"int\"")
+    Check(reversed != raw,"Missing struct order fixture")
+    let again = Generate(Load(root+"/xlsx",Object(reversed,config)))
+    Check(output.release == again.release && output.serverJson == again.serverJson,"Member order changed output")
+    Check(output.files.GetOr("data/levels.lcfg","") == again.files.GetOr("data/levels.lcfg",""),"Member order changed bytes")
+    Println("PASS stable binary, code and schema when JSON object members are reordered")
     Write("bin/verify/src/main.lin",Read("tests/advanced.lin"))
     _ = Run(os.Env("CONFIG_LIN"),["build","bin/verify","-o","bin/advanced/probe.exe"])
     Check(Run("bin/advanced/probe.exe",[]).Trim() == "PASS","Advanced reader failed")
     Check(!output.serverJson.Contains("wind") && !output.serverJson.Contains("title"),"Client locale leaked to server")
     if let .Some(snapshot) = server.Load(output.serverJson) {
-        let parts = [box json.JsonValue.Int(101),box json.JsonValue.Int(1)]
+        let parts = [json.JsonValue.Int(101),json.JsonValue.Int(1)]
         if let .Some(row) = snapshot.GetParts("levels",parts) {
-            Check(Field(row,"quality") == "Rare" && row.Get("bonus").Get("gold").Stringify() == "20","Server struct")
+            Check(Field(row,"quality") == "Rare" && (row.Get("bonus") ?? .Null).GetInt("gold") == .Some(20),"Server struct")
         } else { Check(false,"Missing composite key") }
         Check(snapshot.By("levels","hero_id",parts[0]).Len() == 2,"Server index")
     } else { Check(false,"Invalid server output") }
@@ -87,6 +94,7 @@ fun AdvancedTest() {
     RejectLevel(root,["|101|1|wind|[{\"item_id\":1002}]"],"invalid Reward[]")
     RejectLevel(root,["|101|1|wind|[{\"item_id\":1002,\"count\":\"bad\"}]"],"invalid Reward[]")
     RejectLevel(root,["|101|1|wind|[1,2]"],"invalid Reward[]")
+    RejectLevel(root,["|101|1|wind|[{\"item_id\":1,\"item_id\":2,\"count\":1}]"],"invalid JSON")
     Levels(root,"Unknown",2)
     Check(!Poll(var state,config) && !Poll(var state,config) && Read(published) == first,"Reject invalid enum and keep snapshot")
     Levels(root,"Rare",3)

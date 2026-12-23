@@ -4,22 +4,22 @@ import std.strings
 
 pub struct Tables {
     pub let sharedHash: String
-    groups: Map[String,Map[String,List[^json.JsonValue]]] = Map.New()
-    index: Map[String,Map[String,^json.JsonValue]] = Map.New()
+    groups: Map[String,Map[String,List[json.JsonValue]]] = Map.New()
+    index: Map[String,Map[String,json.JsonValue]] = Map.New()
 }
 
 def Tables {
-    pub fun Get(self, name: String, id: I64) -> ?^json.JsonValue {
+    pub fun Get(self, name: String, id: I64) -> ?json.JsonValue {
         self.Find(name,id.ToString())
     }
-    pub fun GetText(self, name: String, id: String) -> ?^json.JsonValue {
+    pub fun GetText(self, name: String, id: String) -> ?json.JsonValue {
         self.Find(name,json.JsonValue.Str(id).Stringify())
     }
-    pub fun GetParts(self, name: String, parts: List[^json.JsonValue]) -> ?^json.JsonValue {
+    pub fun GetParts(self, name: String, parts: List[json.JsonValue]) -> ?json.JsonValue {
         self.Find(name,json.JsonValue.Arr(parts).Stringify())
     }
-    pub fun By(self,name: String, field: String, value: ^json.JsonValue) -> List[^json.JsonValue] {
-        let copy: List[^json.JsonValue] = []
+    pub fun By(self,name: String, field: String, value: json.JsonValue) -> List[json.JsonValue] {
+        let copy: List[json.JsonValue] = []
         if let .Some(groups) = self.groups.Get(name+"/"+field) {
             if let .Some(rows) = groups.Get(value.Stringify()) {
                 for row in rows { copy.Push(row) }
@@ -27,23 +27,28 @@ def Tables {
         }
         copy
     }
-    fun Find(self, name: String, key: String) -> ?^json.JsonValue {
+    fun Find(self, name: String, key: String) -> ?json.JsonValue {
         if let .Some(rows) = self.index.Get(name) { return rows.Get(key) }
         .None
     }
 }
 
-fun Field(doc: ^json.JsonValue, key: String) -> String {
-    match *doc.Get(key) { .Str(s) => s; _ => "" }
+fun Field(doc: json.JsonValue, key: String) -> String { doc.GetStr(key) ?? "" }
+
+fun ValidRecord(value: json.JsonValue, fields: Map[String,json.JsonValue]) -> Bool {
+    if let .Obj(row) = value {
+        if row.Len() != fields.Len() { return false }
+        for name, shape in fields {
+            if !ValidValue(row.Get(name) ?? .Null,shape) { return false }
+        }
+        return true
+    }
+    false
 }
 
-fun Fields(doc: ^json.JsonValue) -> List[json.JsonEntry] {
-    match *doc { .Obj(items) => items; _ => [] }
-}
-
-pub fun ValidValue(value: ^json.JsonValue, shape: ^json.JsonValue) -> Bool {
-    if let .Str(kind) = *shape {
-        match *value {
+pub fun ValidValue(value: json.JsonValue, shape: json.JsonValue) -> Bool {
+    if let .Str(kind) = shape {
+        match value {
             .Str(_) => return kind == "string"
             .Int(n) => return kind == "float" || (kind == "int" && n >= -9007199254740991 && n <= 9007199254740991)
             .Bool(_) => return kind == "bool"
@@ -52,50 +57,56 @@ pub fun ValidValue(value: ^json.JsonValue, shape: ^json.JsonValue) -> Bool {
         }
     }
     if Field(shape,"enum") != "" {
-        if let .Str(label) = *value {
-            if let .Arr(names) = *shape.Get("values") {
-                for name in names { if let .Str(n) = *name { if label == n { return true } } }
+        if let .Str(label) = value {
+            if let .Some(names) = shape.GetArr("values") {
+                for name in names { if let .Str(n) = name { if label == n { return true } } }
             }
         }
         return false
     }
     if Field(shape,"struct") != "" {
-        let fields = Fields(shape.Get("fields"))
-        if fields.Len() == 0 || Fields(value).Len() != fields.Len() { return false }
-        for f in fields { if !ValidValue(value.Get(f.key),f.val) { return false } }
-        return true
+        if let .Some(fields) = shape.GetObj("fields") {
+            return fields.Len() > 0 && ValidRecord(value,fields)
+        }
+        return false
     }
-    if let .Arr(items) = *value {
-        let elem = shape.Get("array")
-        if let .Null = *elem { return false }
+    if let .Arr(items) = value {
+        let elem = shape.Get("array") ?? .Null
+        if elem.IsNull() { return false }
         for item in items { if !ValidValue(item,elem) { return false } }
         return true
     }
     false
 }
 
-fun ValidKey(types: ^json.JsonValue,name: String) -> Bool {
-    Field(types,name) == "int" || Field(types,name) == "string"
+fun ValidKey(types: json.JsonValue, name: String) -> Bool {
+    let kind = Field(types,name)
+    kind == "int" || kind == "string"
 }
 
 pub fun Load(raw: String) -> ?^Tables {
-    let root = json.JsonValue.Parse(raw)
-    let shared = Field(root,"shared_hash")
-    if !raw.IsValidUtf8() || root.Get("format_version").Stringify() != "1" || shared.Len() != 64 || raw.Trim() != root.Stringify() { return .None }
+    if !raw.IsValidUtf8() { return .None }
+    let root = match json.Parse(raw) {
+        .Ok(value) => value
+        .Err(_) => { return .None }
+    }
+    let shared = try root.GetStr("shared_hash")
+    if (root.GetInt("format_version") ?? 0) != 1 || shared.Len() != 64 { return .None }
+    let tables = try root.GetObj("tables")
     let next = box Tables{sharedHash:shared}
-    let tables = Fields(root.Get("tables"))
-    if !root.Get("tables").Stringify().StartsWith("{") { return .None }
-    for table in tables {
-        if next.index.Has(table.key) { return .None }
-        let rows: Map[String,^json.JsonValue] = Map.New()
+    for name, table in tables {
+        let rows: Map[String,json.JsonValue] = Map.New()
         let keys: List[String] = []
-        let types = table.val.Get("types")
-        let fields = Fields(types)
-        match *table.val.Get("key") {
+        let types = try table.Get("types")
+        let fields = try types.AsObj()
+        match table.Get("key") ?? .Null {
             .Str(k) => keys.Push(k)
             .Arr(parts) => {
                 if parts.Len() < 2 || parts.Len() > 8 { return .None }
-                for part in parts { if let .Str(k) = *part { keys.Push(k) } else { return .None } }
+                for part in parts {
+                    let key = try part.AsStr()
+                    keys.Push(key)
+                }
             }
             _ => { return .None }
         }
@@ -105,56 +116,48 @@ pub fun Load(raw: String) -> ?^Tables {
             seen.Add(k)
         }
         let indexes: List[String] = []
-        if let .Arr(cols) = *table.val.Get("indexes") {
-            for col in cols {
-                if let .Str(k) = *col {
-                    let group = table.key+"/"+k
-                    if !ValidKey(types,k) || next.groups.Has(group) { return .None }
-                    indexes.Push(k)
-                    let buckets: Map[String,List[^json.JsonValue]] = Map.New()
-                    next.groups.Set(group,buckets)
-                } else { return .None }
+        if let .Some(cols) = table.Get("indexes") {
+            let names = try cols.AsArr()
+            for col in names {
+                let k = try col.AsStr()
+                let group = name+"/"+k
+                if !ValidKey(types,k) || next.groups.Has(group) { return .None }
+                indexes.Push(k)
+                let buckets: Map[String,List[json.JsonValue]] = Map.New()
+                next.groups.Set(group,buckets)
             }
         }
-        match *table.val.Get("rows") {
-            .Arr(list) => {
-                for row in list {
-                    if Fields(row).Len() != fields.Len() { return .None }
-                    for f in fields {
-                        if !ValidValue(row.Get(f.key),f.val) { return .None }
-                    }
-                    let parts: List[^json.JsonValue] = []
-                    for k in keys {
-                        let part = row.Get(k)
-                        if part.Stringify() == "\"\"" { return .None }
-                        parts.Push(part)
-                    }
-                    let id = if keys.Len() == 1 { parts[0].Stringify() } else { json.JsonValue.Arr(parts).Stringify() }
-                    for k in indexes {
-                        if let .Some(groups) = next.groups.Get(table.key+"/"+k) {
-                            let value = row.Get(k).Stringify()
-                            if let .Some(bucket) = groups.Get(value) { bucket.Push(row) } else { groups.Set(value,[row]) }
-                        }
-                    }
-                    if id == "\"\"" || rows.Has(id) { return .None }
-                    rows.Set(id,row)
-                }
+        let list = try table.GetArr("rows")
+        for row in list {
+            if !ValidRecord(row,fields) { return .None }
+            let parts: List[json.JsonValue] = []
+            for k in keys {
+                let part = try row.Get(k)
+                if let .Str(s) = part { if s == "" { return .None } }
+                parts.Push(part)
             }
-            _ => { return .None }
+            let id = if keys.Len() == 1 { parts[0].Stringify() } else { json.JsonValue.Arr(parts).Stringify() }
+            if rows.Has(id) { return .None }
+            for k in indexes {
+                let groups = try next.groups.Get(name+"/"+k)
+                let item = try row.Get(k)
+                let value = item.Stringify()
+                if let .Some(bucket) = groups.Get(value) { bucket.Push(row) } else { groups.Set(value,[row]) }
+            }
+            rows.Set(id,row)
         }
-        next.index.Set(table.key,rows)
+        next.index.Set(name,rows)
     }
-    for table in tables {
-        let refs = table.val.Get("references")
-        for f in Fields(refs) {
-            let target = Field(refs,f.key)
+    // Resolve cross-table references only after all indexes are complete.
+    for name, table in tables {
+        let refs = try table.GetObj("references")
+        let rows = try next.index.Get(name)
+        for field, refValue in refs {
+            let target = try refValue.AsStr()
             if !next.index.Has(target) { return .None }
-            if let .Some(rows) = next.index.Get(table.key) {
-                for k in rows.Keys() {
-                    if let .Some(row) = rows.Get(k) {
-                        if let .None = next.Find(target,row.Get(f.key).Stringify()) { return .None }
-                    }
-                }
+            for _, row in rows {
+                let key = try row.Get(field)
+                if let .None = next.Find(target,key.Stringify()) { return .None }
             }
         }
     }

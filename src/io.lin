@@ -42,23 +42,39 @@ fun Resolve(dir: String, name: String) -> String {
         } else { parts.Push(part) }
     }
     Check(parts.Len() > 1 && parts[0].EndsWith(":"),"请指定本地工程目录 " + full)
-    String.Join(parts,"/")
+    String.Join(parts.AsSlice(),"/")
 }
 
 fun Run(tool: String, args: List[String]) -> String {
     var cmd = process.Command.New(tool)
     for arg in args { cmd.Arg(arg) }
     let result = Io(cmd.Output())
-    Check(result.Success(),tool + " exit " + result.status.ToString()+" "+result.stderr+" "+result.stdout)
+    Check(result.IsSuccess(),tool + " exit " + result.status.ToString()+" "+result.stderr+" "+result.stdout)
     result.stdout
 }
 
 fun Quote(s: String) -> String { json.JsonValue.Str(s).Stringify() }
-fun Field(obj: ^json.JsonValue, name: String) -> String {
-    match *obj.Get(name) {
-        .Str(s) => s
-        _ => ""
+fun Field(obj: json.JsonValue, name: String) -> String { obj.GetStr(name) ?? "" }
+
+fun ParseJson(raw: String, source: String) -> json.JsonValue {
+    match json.Parse(raw) {
+        .Ok(value) => value
+        .Err(err) => {
+            Println("ERROR " + source + " invalid JSON: " + err.ToString())
+            os.Exit(1)
+        }
     }
+}
+
+// Lin JSON objects are maps. Field order must agree across code, data and schema hashes.
+fun SortedFields(fields: Map[String,json.JsonValue]) -> List[String] {
+    let names = fields.Keys()
+    names.Sort()
+    names
+}
+
+fun StableJson(value: json.JsonValue) -> String {
+    value.StringifyWith(json.StringifyOptions{sortKeys:true})
 }
 
 fun Default(s: String, fallback: String) -> String { if s == "" { fallback } else { s } }
@@ -68,15 +84,15 @@ fun Pascal(s: String) -> String {
     for word in s.Split("_") {
         Check(word.Len() > 0 && word.ByteAt(0).IsAsciiAlpha(),"Invalid Lin identifier " + s)
         for i in 0..word.Len() { Check(word.ByteAt(i).IsAsciiAlnum(),"Invalid Lin identifier " + s) }
-        let token = if word == word.ToUpper() { word.ToLower() } else { word }
-        name += token.Slice(0,1).ToUpper() + token.Slice(1,token.Len())
+        let token = if word == word.ToAsciiUpper() { word.ToAsciiLower() } else { word }
+        name += token.Slice(0,1).ToAsciiUpper() + token.Slice(1,token.Len())
     }
     name
 }
 
 fun Camel(s: String) -> String {
     let name = Pascal(s)
-    name.Slice(0,1).ToLower() + name.Slice(1,name.Len())
+    name.Slice(0,1).ToAsciiLower() + name.Slice(1,name.Len())
 }
 
 fun Books(dir: String, files: List[String]) {
@@ -85,6 +101,6 @@ fun Books(dir: String, files: List[String]) {
     for name in entries {
         if name.StartsWith("~$") || name.StartsWith(".") { continue }
         let file = dir + "/" + name
-        if fs.IsDirectory(file) { Books(file,files) } else if name.ToLower().EndsWith(".xlsx") { files.Push(file) }
+        if fs.IsDir(file) { Books(file,files) } else if name.ToAsciiLower().EndsWith(".xlsx") { files.Push(file) }
     }
 }

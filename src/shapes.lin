@@ -2,13 +2,13 @@
 import std.json
 import std.strings
 
-fun NamesOf(doc: ^json.JsonValue, at: String) -> List[String] {
+fun NamesOf(doc: json.JsonValue, at: String) -> List[String] {
     let out: List[String] = []
     let seen: Set[String] = Set.New()
-    match *doc {
+    match doc {
         .Arr(values) => {
             for item in values {
-                if let .Str(s) = *item {
+                if let .Str(s) = item {
                     Check(s != "" && !seen.Has(s),at+" duplicate or empty name "+s)
                     seen.Add(s)
                     out.Push(s)
@@ -20,10 +20,10 @@ fun NamesOf(doc: ^json.JsonValue, at: String) -> List[String] {
     out
 }
 
-fun KeyNames(opt: ^json.JsonValue, file: String) -> List[String] {
-    let key = opt.Get("key")
-    if let .Null = *key { return ["id"] }
-    if let .Str(name) = *key { return [name] }
+fun KeyNames(opt: json.JsonValue, file: String) -> List[String] {
+    let key = opt.Get("key") ?? .Null
+    if key.IsNull() { return ["id"] }
+    if let .Str(name) = key { return [name] }
     let keys = NamesOf(key,file+" key")
     Check(keys.Len() >= 2 && keys.Len() <= 8,file+" use 2..8 fields for a composite key")
     keys
@@ -34,17 +34,17 @@ fun Scalar(kind: String) -> Bool {
 }
 
 // Scalars keep the original wire type. Complex fields carry a self-contained descriptor.
-fun Describe(kind: String, config: ^json.JsonValue, source: String, depth: I64) -> String {
+fun Describe(kind: String, config: json.JsonValue, source: String, depth: I64) -> String {
     Check(depth <= 8,source+" recursive or too deeply nested type "+kind)
     if Scalar(kind) { return Quote(kind) }
     if kind.EndsWith("[]") {
         return "{\"array\":"+Describe(kind.Slice(0,kind.Len()-2),config,source,depth+1)+"}"
     }
-    let values = config.Get("enums").Get(kind)
-    let members = config.Get("structs").Get(kind)
+    let values = (config.Get("enums") ?? .Null).Get(kind) ?? .Null
+    let members = (config.Get("structs") ?? .Null).Get(kind) ?? .Null
     Check(kind != "" && Pascal(kind) == kind,source+" expected PascalCase type "+kind)
-    if values.Stringify() != "null" {
-        Check(members.Stringify() == "null",source+" duplicate type "+kind)
+    if !values.IsNull() {
+        Check(members.IsNull(),source+" duplicate type "+kind)
         let names = NamesOf(values,source+" "+kind)
         Check(names.Len() > 0,source+" empty enum "+kind)
         for n in names { Check(Pascal(n) == n,source+" expected PascalCase variant "+n) }
@@ -52,17 +52,17 @@ fun Describe(kind: String, config: ^json.JsonValue, source: String, depth: I64) 
     }
     let fields: List[String] = []
     let seen: Set[String] = Set.New()
-    if let .Obj(entries) = *members {
-        for entry in entries {
-            let field = Camel(entry.key)
+    if let .Obj(entries) = members {
+        for name in SortedFields(entries) {
+            let field = Camel(name)
             Check(!seen.Has(field),source+" duplicate member "+field)
             seen.Add(field)
-            let ty = Field(members,entry.key)
-            fields.Push(Quote(entry.key)+":"+Describe(ty,config,source,depth+1))
+            let ty = Field(members,name)
+            fields.Push(Quote(name)+":"+Describe(ty,config,source,depth+1))
         }
     }
     Check(fields.Len() > 0,source+" unsupported type "+kind)
-    let shape = "{\"struct\":"+Quote(kind)+",\"fields\":{"+String.Join(fields,",")+"}}"
+    let shape = "{\"struct\":"+Quote(kind)+",\"fields\":{"+String.Join(fields.AsSlice(),",")+"}}"
     Check(shape.Len() <= 65536,source+" type description too large")
     shape
 }
@@ -71,12 +71,11 @@ fun KeyJson(t: Table) -> String {
     if t.primary.Len() == 1 { return Quote(t.primary[0].name) }
     let names: List[String] = []
     for f in t.primary { names.Push(Quote(f.name)) }
-    "["+String.Join(names,",")+"]"
+    "["+String.Join(names.AsSlice(),",")+"]"
 }
 
-fun ValidateIndexes(t: Table, opt: ^json.JsonValue) {
-    let idx = opt.Get("indexes")
-    if idx.Stringify() != "null" {
+fun ValidateIndexes(t: Table, opt: json.JsonValue) {
+    if let .Some(idx) = opt.Get("indexes") {
         for name in NamesOf(idx,t.file+" indexes") {
             let before = t.indexes.Len()
             for f in t.fields {

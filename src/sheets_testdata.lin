@@ -67,7 +67,7 @@ fun SheetsTest() {
     for tab in ["英雄","2Hero","Hero Name","Hero-Name","Hero"] {
         SampleFile(extra,tab,["##var|id","##type|int","##group|cs","|1"])
         let result = Worker("export",path)
-        Check(!result.Success() && result.stdout.Contains(if tab == "Hero" { "collides" } else { "English sheet name" }),result.stdout)
+        Check(!result.IsSuccess() && result.stdout.Contains(if tab == "Hero" { "collides" } else { "English sheet name" }),result.stdout)
     }
     // Exercise a worksheet larger than the initial native GC threshold.
     var block = "12345678"
@@ -78,6 +78,7 @@ fun SheetsTest() {
     let rows = Workbook(extra)[0].rows
     Check(rows.Len() == large.Len() && rows[rows.Len()-1].cells.GetOr(3,"") == block,"Truncated large worksheet")
     _ = Io(fs.Remove(extra))
+    Println("PASS large XLSX worksheet over 4 MiB, all rows and final cell intact")
     // Formula and error checks run after column selection, even without a cached value.
     let sheet = Sheet("test!Formula","Formula","<worksheet><sheetData><row r=\"4\"><c r=\"C4\"><f>1+2</f></c><c r=\"D4\" t=\"e\"><v>#DIV/0!</v></c></row></sheetData></worksheet>",[])
     Check(sheet.rows[0].invalid.Has(3) && sheet.rows[0].invalid.Has(4),"Missing formula/error markers")

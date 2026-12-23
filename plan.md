@@ -23,7 +23,7 @@ just export
 - `xlsx` 指向源表根目录，递归读取。默认 `../comm/xlsx`。`client` 指向含 `game.json` 的游戏目录，必须通过文件或命令行指定。`server` 直接指向服务器接收目录，默认 `bin/server`。
 - 配置文件相对路径以文件为基准。命令行参数相对于工具根目录，优先级更高。`--config` 可指定另一份设置。支持绝对路径、中文和空格。
 - 首次准备空白演示环境可执行 `just sample`，它只在没有现有工作簿及设置时创建 Tower 的三份 XLSX 和配置文件。已有数据直接执行 `just export`。
-- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.19.4。根 `justfile` 自动校验和构建工具。Excel 不必启动。
+- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.20.2。根 `justfile` 自动校验和构建工具。Excel 不必启动。
 
 ```text
 just export --config "E:/plat/godot/data/comm/export.json"
@@ -53,7 +53,7 @@ just export --xlsx "../comm/xlsx" --client "../godot-lin/examples/tower" --serve
   config.json               一份完整的服务器数据
 ```
 
-生成物保留在各自忽略的 `bin/` 下。清理后重新导出。通过 `just new` 创建的游戏已接入框架。将 `client` 指向 `games/<id>` 或独立工程的 `games/<id>`，执行 `just export` 后直接构建运行，无需手改 `game.json`、注册表或复制代码。未导出时使用空快照。依赖配置的工程可在 `game.json` 设置 `"require_tables": true`，避免漏导出。使用方式见同级 `godot-lin/docs/plans/config_runtime.md`。
+生成物保留在各自忽略的 `bin/` 下。清理后重新导出。通过 `just new` 创建的游戏已接入框架。将 `client` 指向 `games/<id>` 或独立工程根目录，执行 `just export` 后直接构建运行，无需手改 `game.json`、注册表或复制代码。未导出时使用空快照。依赖配置的工程可在 `game.json` 设置 `"require_tables": true`，避免漏导出。使用方式见同级 `godot-lin/docs/plans/config_runtime.md`。
 
 ## 2. P0 · Excel 表定义与校验
 
@@ -181,7 +181,7 @@ fun FirstRewardCount(tables: ^cfg.Tables) -> I64 {
 
 读取时 `Count`、`Has`、`Get`、`At`、`CountBy字段`、`By字段` 和 `Text` 均标注 `@NoGC`。表和数组的下标从 0 开始，越界返回 `.None`。加载、建索引、重载及 `All()` 使用托管内存。组合键用多层 Map 逐级查询，二级索引存行号。翻译查找接收语言列名，语言切换由业务驱动。
 
-二进制按结构声明顺序递归编码。数组先写 I64 元素数，枚举写 I64 序号，从 0 开始。类型、顺序和索引参与结构摘要。服务器 JSON 的 `types` 以 `{"array":"int"}`、`{"enum":"Quality","values":[...]}` 和 `{"struct":"Reward","fields":{...}}` 描述复杂类型。行仍是普通 JSON，枚举为名字，数组和对象保留嵌套。服务器可调用 `snapshot.GetParts("levels",[box json.JsonValue.Int(101),box json.JsonValue.Int(1)])` 和 `snapshot.By("levels","hero_id",box json.JsonValue.Int(101))`。服务端要同步更新 runtime/server 后再读取新结构。
+顶层列按工作表定义排列，主键优先。嵌套结构按原始成员名升序递归编码，结构摘要、读取器和写入器使用同一顺序。JSON 解析拒绝重复成员名。数组先写 I64 元素数，枚举写 I64 序号，从 0 开始。类型、顺序和索引参与结构摘要。服务器 JSON 的 `types` 以 `{"array":"int"}`、`{"enum":"Quality","values":[...]}` 和 `{"struct":"Reward","fields":{...}}` 描述复杂类型。行仍是普通 JSON，枚举为名字，数组和对象保留嵌套。服务器可调用 `snapshot.GetParts("levels",[json.JsonValue.Int(101),json.JsonValue.Int(1)])` 和 `snapshot.By("levels","hero_id",json.JsonValue.Int(101))`。服务端要同步更新 runtime/server 后再读取新结构。
 
 ### 保存即导出
 
@@ -211,7 +211,7 @@ fun FirstRewardCount(tables: ^cfg.Tables) -> I64 {
 ```lin
 if let .Some(next) = server.Load(raw) {
     if let .Some(row) = next.Get("towers",0) {
-        let damage = row.Get("damage")
+        let damage = row.GetInt("damage") ?? 0
     }
 }
 ```
@@ -233,7 +233,7 @@ if let .Some(next) = server.Load(raw) {
 | 阶段 | 交付 | 验证 |
 |---|---|---|
 | P0 | 工作簿、类型、主外键、范围、命名 | `just test` 构造正反例，检查错误与原输出保留 |
-| P1 | 双端过滤、Lin 代码、二进制表和服务器单文件 | `just test` 检查真实读取器、损坏字节、字段隔离、组合键、索引、嵌套奖励、翻译、NoGC 查询、保存监听与失败恢复 |
+| P1 | 双端过滤、Lin 代码、二进制表和服务器单文件 | `just test` 检查真实读取器、损坏字节、重复 JSON 键、对象成员换序、超过 4 MiB 的工作表、字段隔离、组合键、索引、嵌套奖励、翻译、NoGC 查询、保存监听与失败恢复 |
 | P2 | 全量加载、同步查询、Tower | 框架执行 `just test tower`、`just replay tower` |
 | P3 | 配置重载、开发期自动热更、失败回退 | 框架执行 `just dev tower --check` 和 `just live tower` |
 | P4 待实施 | 正式远程热更与增量下载 | 验证跨发布文件复用、健康确认、离线恢复 |

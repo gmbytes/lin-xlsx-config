@@ -1,7 +1,8 @@
 set windows-shell := ["cmd.exe", "/d", "/c"]
 set quiet
 framework := "../godot-lin"
-compiler := replace(framework, '/', '\') + '\bin\deps\toolchains\lin-0.19.4-windows-x86_64\bin\lin.exe'
+lin_version := replace_regex(read(justfile_directory() / 'lin.toml'), '(?s).*?\blin\s*=\s*"=([0-9]+\.[0-9]+\.[0-9]+)".*', '$1')
+compiler := replace(framework, '/', '\') + '\bin\deps\toolchains\lin-' + lin_version + '-windows-x86_64\bin\lin.exe'
 export CONFIG_LIN := compiler
 export LIN_TOOLCHAIN := "local"
 
@@ -9,6 +10,7 @@ default:
     just --list
 
 build:
+    {{assert(lin_version =~ '^[0-9]+\.[0-9]+\.[0-9]+$', '请检查 lin.toml 中的 Lin 版本锁')}}
     just --justfile {{framework}}/justfile install
     {{compiler}} build . -o bin\lin_config.exe
 

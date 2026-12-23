@@ -11,7 +11,9 @@ pub fun Main() -> I64 {
         }
     }
     if let .Ok(catalog) = fs.ReadText(root+"catalog.json") {
+        if let .Some(_) = cfg.Load("{",files) { return 3 }
         if let .Some(tables) = cfg.Load(catalog,files) {
+            if !cfg.Matches(tables,catalog) || cfg.Matches(tables,"{}") { return 4 }
             for id in cfg.Names() {
                 files.Set(id,"bad")
                 if let .Some(_) = cfg.Load(catalog,files) { return 2 }

@@ -11,55 +11,57 @@ fun ClientFields(t: Table) -> List[FieldSpec] {
 fun Schema(t: Table) -> String {
     var spec = "LCFG1/"+t.id+"/"+t.rowType
     for f in ClientFields(t) { spec += "|"+f.name+":"+f.spec }
-    for f in ClientFields(t) { if !Scalar(f.kind) { spec += "|"+f.shape } }
+    for f in ClientFields(t) { if !Scalar(f.kind) { spec += "|"+StableJson(f.shape) } }
     for f in t.primary { if t.primary.Len() > 1 { spec += "|pk:"+f.name } }
     for f in t.indexes { if f.group.Contains("c") { spec += "|index:"+f.name } }
     if t.fallback != "" { spec += "|fallback:"+t.fallback }
-    hash.Sha256Hex(spec)
+    hash.Sha256Hex(spec.Bytes())
 }
 
-fun ShapeName(shape: ^json.JsonValue) -> String {
-    if let .Str(kind) = *shape { return LinType(kind) }
+fun ShapeName(shape: json.JsonValue) -> String {
+    if let .Str(kind) = shape { return LinType(kind) }
     if Field(shape,"enum") != "" { return Field(shape,"enum") }
     if Field(shape,"struct") != "" { return Field(shape,"struct") }
-    ShapeName(shape.Get("array"))+"List"
+    ShapeName(shape.Get("array") ?? .Null)+"List"
 }
 
-fun ReadExpr(shape: ^json.JsonValue) -> String {
-    if let .Str(kind) = *shape {
+fun ReadExpr(shape: json.JsonValue) -> String {
+    if let .Str(kind) = shape {
         let method = if kind == "int" { "Int" } else if kind == "string" { "Text" } else if kind == "bool" { "Boolean" } else { "Decimal" }
         return "r."+method+"()"
     }
     "Read"+ShapeName(shape)+"(var r)"
 }
 
-fun EmitShape(shape: ^json.JsonValue, seen: Map[String,String]) -> String {
-    if let .Str(_) = *shape { return "" }
+fun EmitShape(shape: json.JsonValue, seen: Map[String,String]) -> String {
+    if let .Str(_) = shape { return "" }
     let name = ShapeName(shape)
+    let signatureJson = StableJson(shape)
     if seen.Has(name) {
-        Check(seen.GetOr(name,"") == shape.Stringify(),"Conflicting type "+name)
+        Check(seen.GetOr(name,"") == signatureJson,"Conflicting type "+name)
         return ""
     }
-    seen.Set(name,shape.Stringify())
+    seen.Set(name,signatureJson)
     let signature = "fun Read"+name+"(var r: Reader) -> "+name+" {\n"
     if Field(shape,"enum") != "" {
-        let labels = NamesOf(shape.Get("values"),name)
-        var src = "pub enum "+name+" {\n    "+String.Join(labels,"\n    ")+"\n}\n"+signature+"    let code = r.Int()\n"
+        let labels = NamesOf(shape.Get("values") ?? .Null,name)
+        var src = "pub enum "+name+" {\n    "+String.Join(labels.AsSlice(),"\n    ")+"\n}\n"+signature+"    let code = r.Int()\n"
         for i in 0..labels.Len() { src += "    if code == "+i.ToString()+" { return "+name+"."+labels[i]+" }\n" }
         return src+"    r.valid = false\n    "+name+"."+labels[0]+"\n}\n\n"
     }
-    if let .Obj(fields) = *shape.Get("fields") {
+    if let .Some(fields) = shape.GetObj("fields") {
         var deps = ""
         var decl = "pub struct "+name+" {\n"
         var read = signature+"    "+name+"{\n"
-        for f in fields {
-            deps += EmitShape(f.val,seen)
-            decl += "    pub let "+Camel(f.key)+": "+ShapeName(f.val)+"\n"
-            read += "        "+Camel(f.key)+": "+ReadExpr(f.val)+"\n"
+        for key in SortedFields(fields) {
+            let value = fields.GetOr(key,.Null)
+            deps += EmitShape(value,seen)
+            decl += "    pub let "+Camel(key)+": "+ShapeName(value)+"\n"
+            read += "        "+Camel(key)+": "+ReadExpr(value)+"\n"
         }
         return deps+decl+"}\n"+read+"    }\n}\n\n"
     }
-    let elem = shape.Get("array")
+    let elem = shape.Get("array") ?? .Null
     let ty = ShapeName(elem)
     var src = EmitShape(elem,seen)+"pub struct "+name+" {\n    values: List["+ty+"] = []\n}\n"
     src += "def "+name+" {\n    @NoGC\n    pub fun Count(self) -> I64 { self.values.Len() }\n"
@@ -86,7 +88,7 @@ fun TableCode(t: Table) -> String {
     let index = name+"Table"
     let fields = ClientFields(t)
     var src = "//! Generated. Edit the workbook and export again.\npub struct "+name+" {\n"
-    for f in fields { src += "    pub let "+f.field+": "+ShapeName(json.JsonValue.Parse(f.shape))+"\n" }
+    for f in fields { src += "    pub let "+f.field+": "+ShapeName(f.shape)+"\n" }
     src += "}\n\npub struct "+index+" {\n    rows: List["+name+"] = []\n    index: "+IndexType(t,0)+" = Map.New()\n"
     var methods = ""
     var append = ""
@@ -127,8 +129,8 @@ fun TableCode(t: Table) -> String {
             target = next
         }
     }
-    let signature = "self,"+String.Join(params,",")
-    let arguments = String.Join(args,",")
+    let signature = "self,"+String.Join(params.AsSlice(),",")
+    let arguments = String.Join(args.AsSlice(),",")
     src += "}\n\ndef "+index+" {\n    @NoGC\n    pub fun Count(self) -> I64 { self.rows.Len() }\n"
     src += "    @NoGC\n    fun Position("+signature+") -> ?I64 {\n"+find+"    }\n"
     src += "    @NoGC\n    pub fun Has("+signature+") -> Bool { (self.Position("+arguments+") ?? -1) >= 0 }\n"
@@ -145,8 +147,8 @@ fun TableCode(t: Table) -> String {
     src += "    pub fun All(self) -> List["+name+"] {\n        let copy: List["+name+"] = []\n        for row in self.rows { copy.Push(row) }\n        copy\n    }\n}\n\n"
     src += "fun Decode"+name+"(data: String, table: "+index+") -> Bool {\n    var r = Reader{data:data;pos:69}\n    let count = r.Int()\n    if count < 0 || count > (data.Len()-77)/"+(8*fields.Len()).ToString()+" { return false }\n"
     src += "    for i in 0..count {\n        let row = "+name+"{\n"
-    for f in fields { src += "            "+f.field+": "+ReadExpr(json.JsonValue.Parse(f.shape))+"\n" }
-    src += "        }\n        if !r.valid || table.Has("+String.Join(values,",")+") { return false }\n"
+    for f in fields { src += "            "+f.field+": "+ReadExpr(f.shape)+"\n" }
+    src += "        }\n        if !r.valid || table.Has("+String.Join(values.AsSlice(),",")+") { return false }\n"
     for k in t.primary { if k.kind == "string" { src += "        if row."+k.field+" == \"\" { return false }\n" } }
     if t.fallback != "" { src += "        if row."+Camel(t.fallback)+" == \"\" { return false }\n" }
     for f in fields {
@@ -167,11 +169,11 @@ fun EntryCode(tables: List[Table]) -> String {
     var refs = ""
     for t in tables {
         if !t.fields[0].group.Contains("c") { continue }
-        for f in ClientFields(t) { shapes += EmitShape(json.JsonValue.Parse(f.shape),seen) }
+        for f in ClientFields(t) { shapes += EmitShape(f.shape,seen) }
         let id = Quote(t.id)
         names.Push(id)
         fields += "    pub let "+t.field+": "+t.rowType+"Table = "+t.rowType+"Table{}\n"
-        data += "    if !CheckedFile(description.Get("+id+"),files.GetOr("+id+",\"\"),"+id+","+Quote(Schema(t))+") { return .None }\n"
+        data += "    if !CheckedFile(description.Get("+id+") ?? .Null,files.GetOr("+id+",\"\"),"+id+","+Quote(Schema(t))+") { return .None }\n"
         data += "    if !Decode"+t.rowType+"(files.GetOr("+id+",\"\"),next."+t.field+") { return .None }\n"
         for f in ClientFields(t) {
             if f.target != "" {
@@ -180,10 +182,10 @@ fun EntryCode(tables: List[Table]) -> String {
         }
     }
     var src = "//! Generated Lin configuration snapshot.\nimport std.json\n\n"+shapes+"pub struct Tables {\n    pub let release: String\n"+fields+"}\n\n"
-    src += "pub fun Names() -> List[String] { ["+String.Join(names,",")+"] }\n\n"
-    src += "pub fun Load(catalog: String, files: Map[String,String]) -> ?^Tables {\n    let doc = json.JsonValue.Parse(catalog)\n    let release = Field(doc,\"release\")\n"
+    src += "pub fun Names() -> List[String] { ["+String.Join(names.AsSlice(),",")+"] }\n\n"
+    src += "pub fun Load(catalog: String, files: Map[String,String]) -> ?^Tables {\n    let doc = match json.Parse(catalog) {\n        .Ok(value) => value\n        .Err(_) => { return .None }\n    }\n    let release = Field(doc,\"release\")\n"
     src += "    if Number(doc,\"format_version\") != 1 || Field(doc,\"target\") != \"client\" || !ValidRelease(catalog,release) { return .None }\n"
-    src += "    let description = doc.Get(\"tables\")\n    match *description {\n        .Obj(entries) => { if entries.Len() != Names().Len() { return .None } }\n        _ => { return .None }\n    }\n"
+    src += "    let description = try doc.GetObj(\"tables\")\n    if description.Len() != Names().Len() { return .None }\n"
     src += "    let next = box Tables{release:release}\n"+data+refs+"    .Some(next)\n}\n"
     src
 }

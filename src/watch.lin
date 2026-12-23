@@ -15,12 +15,12 @@ fun Fingerprint() -> String {
     let dir = Setting("xlsx",Object(raw,path),Parent(path),root,"../comm/xlsx")
     let files: List[String] = []
     Books(dir,files)
-    let parts = [hash.Sha256Hex(raw)]
+    let parts = [hash.Sha256Hex(raw.Bytes())]
     for file in files {
         Check(Io(fs.Stat(file)).size <= 67108864,file+" exceeds 64 MiB")
-        parts.Push(Quote(file)+":"+hash.Sha256Hex(Read(file)))
+        parts.Push(Quote(file)+":"+hash.Sha256Hex(Read(file).Bytes()))
     }
-    hash.Sha256Hex(String.Join(parts,"\n"))
+    hash.Sha256Hex(String.Join(parts.AsSlice(),"\n").Bytes())
 }
 
 struct WatchState {
@@ -40,7 +40,7 @@ fun Worker(action: String, config: String) -> process.Output {
 fun Poll(var state: WatchState, config: String) -> Bool {
     let scan = Worker("scan",config)
     let stamp = scan.stdout.Trim()
-    if !scan.Success() || stamp.Len() != 64 {
+    if !scan.IsSuccess() || stamp.Len() != 64 {
         let message = scan.stdout+scan.stderr
         if state.error != message { Println(message.Trim()) }
         state.error = message
@@ -56,10 +56,10 @@ fun Poll(var state: WatchState, config: String) -> Bool {
     if stamp == state.attempted { return false }
     let result = Worker("export",config)
     Println((result.stdout+result.stderr).Trim())
-    if result.Success() || state.retries >= 2 {
+    if result.IsSuccess() || state.retries >= 2 {
         state.attempted = stamp
     } else { state.retries += 1 }
-    result.Success()
+    result.IsSuccess()
 }
 
 fun Watch() {

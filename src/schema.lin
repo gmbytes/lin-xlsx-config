@@ -9,7 +9,7 @@ struct FieldSpec {
     group: String
     column: I64
     spec: String
-    shape: String = ""
+    shape: json.JsonValue
     localized: Bool = false
     target: String = ""
     low: I64 = -9007199254740991
@@ -40,10 +40,10 @@ fun Integer(s: String, source: String) -> I64 {
     }
 }
 
-fun ParseField(name: String, spec: String, group: String, col: I64, source: String, config: ^json.JsonValue) -> FieldSpec {
+fun ParseField(name: String, spec: String, group: String, col: I64, source: String, config: json.JsonValue) -> FieldSpec {
     let parts = spec.Split("#")
     let kind = parts[0]
-    let shape = Describe(kind,config,source,0)
+    let shape = ParseJson(Describe(kind,config,source,0),source)
     Check(group == "c" || group == "s" || group == "cs",source+" unknown group "+group)
     var f = FieldSpec{name:name;field:Camel(name);kind:kind;group:group;column:col;spec:spec;shape:shape}
     for i in 1..parts.Len() {
@@ -63,25 +63,27 @@ fun ParseField(name: String, spec: String, group: String, col: I64, source: Stri
     f
 }
 
+fun ComplexValue(f: FieldSpec, row: SheetRow, file: String) -> json.JsonValue {
+    let s = row.cells.GetOr(f.column,"").Trim()
+    let where = file+"!"+Address(f.column,row.line)+" "+f.name
+    let value = if Field(f.shape,"enum") != "" { json.JsonValue.Str(s) } else { ParseJson(s,where) }
+    Check(server.ValidValue(value,f.shape),where+" invalid "+f.kind+" value "+s)
+    value
+}
+
 fun Value(f: FieldSpec, row: SheetRow, file: String) -> String {
+    if !Scalar(f.kind) { return StableJson(ComplexValue(f,row,file)) }
     let raw = row.cells.GetOr(f.column,"")
     if f.kind == "string" { return raw }
     let s = raw.Trim()
     let where = file+"!"+Address(f.column,row.line)+" "+f.name
-    if !Scalar(f.kind) {
-        let shape = json.JsonValue.Parse(f.shape)
-        let encoded = if Field(shape,"enum") != "" { Quote(s) } else { s }
-        let value = json.JsonValue.Parse(encoded)
-        Check(Compact(encoded) == value.Stringify() && server.ValidValue(value,shape),where+" invalid "+f.kind+" value "+s)
-        return value.Stringify()
-    }
     if f.kind == "int" {
         let n = Integer(s,where)
         Check(n >= f.low && n <= f.high,where+" outside "+f.spec)
         return n.ToString()
     }
     if f.kind == "bool" {
-        let lower = s.ToLower()
+        let lower = s.ToAsciiLower()
         Check(lower == "true" || lower == "false" || lower == "1" || lower == "0",where+" invalid bool")
         return (lower == "true" || lower == "1").ToString()
     }
@@ -99,22 +101,20 @@ fun IgnoredColumn(names: SheetRow, types: SheetRow, groups: SheetRow, col: I64) 
         CommentMarker(groups.cells.GetOr(col,""))
 }
 
-fun ParseTable(sheet: Worksheet, defaultId: String, opt: ^json.JsonValue, config: ^json.JsonValue) -> Table {
+fun ParseTable(sheet: Worksheet, defaultId: String, opt: json.JsonValue, config: json.JsonValue) -> Table {
     let file = sheet.name
-    Check(opt.Stringify() == "null" || opt.Stringify().StartsWith("{"),file+" invalid table options")
-    if let .Obj(fields) = *opt {
-        for entry in fields {
-            let key = entry.key
+    if let .Obj(fields) = opt {
+        for key, value in fields {
             if key == "key" || key == "indexes" { continue }
             Check(key == "id" || key == "fallback",file+" unknown option "+key+" (the sheet name defines the Lin struct)")
-            Check(Field(opt,key) != "",file+" expected non-empty text "+key)
+            Check((value.AsStr() ?? "") != "",file+" expected non-empty text "+key)
         }
-    }
+    } else { Check(opt.IsNull(),file+" invalid table options") }
     let id = Default(Field(opt,"id"),defaultId)
     let field = Camel(id)
     Check(id.Len() <= 96 && field != "release" && field != "reader",file+" reserved or long table name")
     let rowType = sheet.tab
-    Check(id.ToLower() != "catalog" && id.ToLower() != "tables" && id.ToLower() != "reader",file+" reserved table name")
+    Check(id.ToAsciiLower() != "catalog" && id.ToAsciiLower() != "tables" && id.ToAsciiLower() != "reader",file+" reserved table name")
     let table = Table{id:id;field:field;rowType:rowType;file:sheet.name;fallback:Field(opt,"fallback")}
     let headers: Map[String,SheetRow] = Map.New()
     let candidates: List[SheetRow] = []
@@ -202,8 +202,9 @@ fun ParseTable(sheet: Worksheet, defaultId: String, opt: ^json.JsonValue, config
     table
 }
 
-fun Load(dir: String, config: ^json.JsonValue) -> List[Table] {
-    let options = config.Get("tables")
+fun Load(dir: String, config: json.JsonValue) -> List[Table] {
+    let options = config.Get("tables") ?? .Null
+    Check(options.IsNull() || options.AsObj() != .None,"tables must be a JSON object")
     let files: List[String] = []
     Books(dir,files)
     Check(files.Len() > 0,"No .xlsx in "+dir)
@@ -214,20 +215,20 @@ fun Load(dir: String, config: ^json.JsonValue) -> List[Table] {
     for file in files {
         let path = file.Slice(dir.Len()+1,file.Len())
         let sheets = Workbook(file)
-        let common = options.Get(path)
-        let hasCommon = common.Stringify() != "null"
+        let common = options.Get(path) ?? .Null
+        let hasCommon = !common.IsNull()
         Check(!hasCommon || sheets.Len() == 1,path+" needs per-sheet settings: "+path+"#SheetName")
         for sheet in sheets {
             let selector = path+"#"+sheet.tab
-            let specific = options.Get(selector)
-            let hasSpecific = specific.Stringify() != "null"
+            let specific = options.Get(selector) ?? .Null
+            let hasSpecific = !specific.IsNull()
             Check(!hasCommon || !hasSpecific,"Duplicate options for "+selector)
             used.Add(if hasSpecific { selector } else { path })
             let opt = if hasSpecific { specific } else { common }
             let base = Base(file)
             let id = if sheets.Len() == 1 { base.Slice(0,base.Len()-5) } else { Camel(sheet.tab) }
             let t = ParseTable(sheet,id,opt,config)
-            for n in ["field:"+t.field.ToLower(),"type:"+t.rowType.ToLower(),"type:"+t.rowType.ToLower()+"table"] {
+            for n in ["field:"+t.field.ToAsciiLower(),"type:"+t.rowType.ToAsciiLower(),"type:"+t.rowType.ToAsciiLower()+"table"] {
                 Check(!seen.Has(n),sheet.name+" collides with "+seen.GetOr(n,""))
                 seen.Set(n,sheet.name)
             }
@@ -236,8 +237,8 @@ fun Load(dir: String, config: ^json.JsonValue) -> List[Table] {
         }
     }
     Check(result.Len() > 0,"No exportable sheets with ##var in "+dir)
-    if let .Obj(entries) = *options {
-        for entry in entries { Check(used.Has(entry.key),"Unknown workbook or sheet "+entry.key) }
+    if let .Obj(entries) = options {
+        for key in entries.Keys() { Check(used.Has(key),"Unknown workbook or sheet "+key) }
     }
     for t in result {
         for f in t.fields {

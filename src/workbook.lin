@@ -82,12 +82,12 @@ fun Unescape(s: String) -> String {
             var p = if hex { 2 } else { 1 }
             var n = 0
             for p < code.Len() {
-                let digit = "0123456789abcdef".IndexOf(code.Slice(p,p+1).ToLower())
+                let digit = "0123456789abcdef".IndexOf(code.Slice(p,p+1).ToAsciiLower()) ?? -1
                 Check(digit >= 0 && (hex || digit < 10) && n <= 1114111,"Invalid character")
                 n = n * (if hex { 16 } else { 10 }) + digit
                 p += 1
             }
-            if let .Some(ch) = Char.FromCode(n) { out.Append(ch.ToString()) } else { Check(false,"Invalid Unicode") }
+            if let .Some(ch) = Char.FromCode(n as U32) { out.Append(ch.ToString()) } else { Check(false,"Invalid Unicode") }
         }
         i = j+1
     }
@@ -121,15 +121,14 @@ def Xml {
         for b < self.pos-1 && !s.ByteAt(b).IsAsciiSpace() { b += 1 }
         if self.empty && b == self.pos-1 { b -= 1 }
         self.tag = s.Slice(a,b)
-        let colon = self.tag.IndexOf(":")
-        if colon >= 0 {
+        if let .Some(colon) = self.tag.IndexOf(":") {
             self.tag = (if self.tag.StartsWith("/") { "/" } else { "" }) + self.tag.Slice(colon+1,self.tag.Len())
         }
         true
     }
 
     fun Attr(self, name: String) -> String {
-        let pos = self.raw.IndexOf(" " + name + "=")
+        let pos = self.raw.IndexOf(" " + name + "=") ?? -1
         if pos < 0 { return "" }
         let start = pos+name.Len()+2
         Check(start < self.raw.Len(),"Bad XML attribute")
@@ -202,12 +201,12 @@ fun Sheet(name: String, tab: String, data: String, shared: List[String]) -> Work
 }
 
 fun CommentMarker(raw: String) -> Bool {
-    let name = raw.Trim().ToLower()
+    let name = raw.Trim().ToAsciiLower()
     name == "comment" || name == "#comment" || name == "##comment"
 }
 
 fun CommentTab(raw: String) -> Bool {
-    let name = raw.Trim().ToLower()
+    let name = raw.Trim().ToAsciiLower()
     CommentMarker(name) || name.StartsWith("comment_") || name.StartsWith("comment ") ||
         name.StartsWith("comment-") || name.EndsWith("_comment")
 }
@@ -239,8 +238,8 @@ fun Workbook(file: String) -> List[Worksheet] {
         let name = book.Attr("name")
         if CommentTab(name) { continue }
         CheckTab(file,name)
-        Check(!tabs.Has(name.ToLower()),file+" duplicate sheet "+name)
-        tabs.Add(name.ToLower())
+        Check(!tabs.Has(name.ToAsciiLower()),file+" duplicate sheet "+name)
+        tabs.Add(name.ToAsciiLower())
         let target = targets.GetOr(book.Attr("r:id"),"")
         Check(target != "",file+"!"+name+" missing worksheet relationship")
         let sheet = Sheet(file+"!"+name,name,Part(file,parts,target),shared)

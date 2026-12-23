@@ -6,7 +6,9 @@
 
 ## 快速体验
 
-当前 [justfile](justfile) 面向 Windows x64。准备 Git、[Just](https://github.com/casey/just) 和系统自带的 `tar.exe`。把本仓库与 `godot-lin` 放在同一级目录。构建会通过框架校验并准备 Lin 0.19.4，首次安装需要联网。导出时无需启动 Excel 或 Godot。
+当前 [justfile](justfile) 面向 Windows x64。准备 Git、[Just](https://github.com/casey/just) 和系统自带的 `tar.exe`。把本仓库与 `godot-lin` 放在同一级目录。构建会通过框架校验并准备 Lin 0.20.2，首次安装需要联网。导出时无需启动 Excel 或 Godot。
+
+**升级到 Lin 0.20.2**　导表工具、生成的 `cfg`、服务端 `server` 和验证程序统一锁定此版本。先同步同级框架，在本目录运行 `just test`，然后按各游戏的设置重新执行 `just export`，重建客户端固定包和服务端。不要把旧的 `bin/config/src` 和新数据混用。
 
 已有这两个仓库时，直接进入 `lin-xlsx-config`。从空目录开始可执行以下命令。
 
@@ -44,23 +46,23 @@ just export --config bin/demo-sheets/export.json
 
 ## 接入游戏
 
-### 运行带表的 Starter
+### 给新游戏接入多页示例
 
-将两个仓库放在同级目录，在 **godot-lin** 根目录运行以下命令。新建游戏会自动创建或复用本仓库中的多页样表，无需改动 `../comm`。
-
-```text
-just new hero_demo --orientation portrait --config-demo
-just test hero_demo
-just dev hero_demo
-```
-
-在 **lin-xlsx-config** 根目录另开终端，启动监听。
+先按「快速体验」准备 `bin/demo-sheets`。在 **godot-lin** 根目录创建一个空工程，将导出目标指向它的 `game.json` 所在目录。
 
 ```text
-just watch --config bin/demo-sheets/export.json --client ../godot-lin/games/hero_demo
+just new my_game --orientation portrait
+just --justfile ../lin-xlsx-config/justfile export --config bin/demo-sheets/export.json --client ../godot-lin/games/my_game
+just test-editor my_game
 ```
 
-打开 `bin/demo-sheets/xlsx/battle.xlsx`。将 `Hero` 页 101 的 `hp` 改为 650，保存后游戏底部应显示 `HP 650`。将 `HeroLevel` 中该英雄一级的 `attack` 改为 18 可观察攻击力变化。[Starter 配置代码](https://github.com/gmbytes/godot-lin/blob/main/framework/templates/config_demo/config_bridge.lin) 演示了单键、组合键、二级索引和业务校验。若创建时添加了 `--output ../hero_demo`，监听目标改为 `--client ../hero_demo/games/hero_demo`。
+此时可以通过 `game.tables.heroes` 和 `game.tables.heroLevel` 读取数据，查询示例见[游戏客户端](#游戏客户端)。页面内容由游戏自己实现。在 **lin-xlsx-config** 根目录运行以下命令即可持续导出。
+
+```text
+just watch --config bin/demo-sheets/export.json --client ../godot-lin/games/my_game
+```
+
+如果用 `just new my_game --output ../my_game` 创建独立工程，两个命令的导出目标都改为 `--client ../my_game`。在独立工程根目录执行 `just setup` 和 `just test-editor`。
 
 ### 运行 Tower
 
@@ -104,7 +106,7 @@ just export --config ../comm/wgame/export.json
 ```
 
 - `xlsx` 指向工作簿根目录。以 `~$` 开头的 Excel 临时文件和点号开头的条目会跳过。
-- `client` 必须指向包含 `game.json` 的目录。工具自动追加 `bin/config`。独立游戏也指向它的 `games/<id>`。
+- `client` 必须指向包含 `game.json` 的目录。工具自动追加 `bin/config`。独立游戏直接指向独立工程根目录。
 - `server` 指向输出目录，工具会在其中写入 `config.json`。输入目录和两个输出目录不能互相包含。
 - 默认读取 `../comm/export.json`。配置文件内的路径相对该文件，命令行参数相对工具根目录。`--xlsx`、`--client`、`--server` 优先于文件设置，可与 `--config` 合用。
 
@@ -174,7 +176,7 @@ just export --config bin/demo/export.json
 | `Bundle` | `{"gold":20,"drops":[{"item_id":1002,"count":1}]}` | 含嵌套奖励的结构体 |
 | `string#loc=texts` | `wind` | 对应 `texts` 翻译表的字符串主键 |
 
-数组和结构体填在一个文本单元格内，使用 JSON 语法。空数组填 `[]`。长 ID 建议将单元格设为文本并使用 `string`。布尔值还接受 `FALSE`、`1`、`0`。
+数组和结构体填在一个文本单元格内，使用 JSON 语法。对象成员名必须唯一。嵌套结构按原始字段名升序生成代码和二进制，调整 JSON 对象成员顺序不会改变导出结果。数组元素、枚举值和组合键仍按声明顺序处理。空数组填 `[]`。长 ID 建议将单元格设为文本并使用 `string`。布尔值还接受 `FALSE`、`1`、`0`。
 
 翻译表用字符串主键，语言列使用字符串类型。在表设置中指定 `"fallback": "zh_cn"`。查询 `tables.texts.Text(row.title,"en")` 时，如果英文缺失就读取默认语言。默认翻译不能为空。
 
@@ -209,13 +211,13 @@ fun HeroAttack(tables: ^cfg.Tables, heroId: I64, level: I64) -> I64 {
 import server
 import std.json
 
-fun FindLevel(raw: String) -> ?^json.JsonValue {
+fun FindLevel(raw: String) -> ?json.JsonValue {
     let snapshot = try server.Load(raw)
-    snapshot.GetParts("heroLevel",[box json.JsonValue.Int(101),box json.JsonValue.Int(1)])
+    snapshot.GetParts("heroLevel",[json.JsonValue.Int(101),json.JsonValue.Int(1)])
 }
 ```
 
-单列主键使用 `Get` 或 `GetText`，二级索引使用 `By`。完整格式和校验规则见 [plan.md](plan.md)。
+单列主键使用 `Get` 或 `GetText`，二级索引使用 `By`。查询参数直接传 `json.JsonValue` 值，读取整数字段可用 `row.GetInt("attack")`，字段缺失或类型不符时返回 `.None`。完整格式和校验规则见 [plan.md](plan.md)。
 
 ## 保存后自动导出
 
@@ -237,6 +239,7 @@ Excel 保存后，工具等待两次扫描结果一致再导出。只改数值�
 
 | 现象 | 处理 |
 |---|---|
+| 提示 `PKG010` 或 `cfg requires Lin` | 核对同级框架及工具使用的 Lin 版本，重新导出对应游戏的 `bin/config` 并重建 |
 | 找不到 `game.json` | 检查 `client` 是否指向具体游戏目录，确认相对路径的基准 |
 | 页签冲突或找不到工作表 | 检查所有文件中的 Sheet 名和 `文件.xlsx#页名` 设置，移除已删除页的配置 |
 | 导出提示 `Data!E4` 等位置 | 按日志中的工作簿、页签和单元格检查类型、主键、枚举或引用。修正保存后重新导出 |

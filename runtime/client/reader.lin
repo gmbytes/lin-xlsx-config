@@ -49,31 +49,21 @@ def Reader {
     }
 }
 
-fun Field(doc: ^json.JsonValue, key: String) -> String {
-    match *doc.Get(key) {
-        .Str(s) => s
-        _ => ""
-    }
-}
+fun Field(doc: json.JsonValue, key: String) -> String { doc.GetStr(key) ?? "" }
 
-fun Number(doc: ^json.JsonValue, key: String) -> I64 {
-    match *doc.Get(key) {
-        .Int(n) => n
-        _ => -1
-    }
-}
+fun Number(doc: json.JsonValue, key: String) -> I64 { doc.GetInt(key) ?? -1 }
 
-fun CheckedFile(meta: ^json.JsonValue, data: String, id: String, schema: String) -> Bool {
+fun CheckedFile(meta: json.JsonValue, data: String, id: String, schema: String) -> Bool {
     data.Len() >= 77 && data.Len() <= 16777216 && data.Len() == Number(meta,"size") &&
         Field(meta,"file") == id+".lcfg" && Field(meta,"schema") == schema &&
-        data.StartsWith("LCFG1"+schema) && hash.Sha256Hex(data) == Field(meta,"version")
+        data.StartsWith("LCFG1"+schema) && hash.Sha256Hex(data.Bytes()) == Field(meta,"version")
 }
 
 // The exporter writes a compact, ordered envelope. Reject mismatched release labels.
 fun ValidRelease(catalog: String, release: String) -> Bool {
     let prefix = "{\"release\":\""+release+"\","
     if release.Len() != 64 || !catalog.StartsWith(prefix) || !catalog.EndsWith("}") || catalog.Len() <= prefix.Len()+1 { return false }
-    hash.Sha256Hex(catalog.Slice(prefix.Len(),catalog.Len()-1)) == release
+    hash.Sha256Hex(catalog.Slice(prefix.Len(),catalog.Len()-1).Bytes()) == release
 }
 
 pub fun Matches(tables: ^Tables, catalog: String) -> Bool {

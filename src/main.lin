@@ -14,8 +14,30 @@ fun RejectCase(root: String, rows: List[String], error: String) {
     child.Arg("export")
     child.Env("CONFIG",root+"/export.json")
     let result = Io(child.Output())
-    Check(!result.Success() && result.stdout.Contains(error),"Expected "+error+" got "+result.stdout+result.stderr)
+    Check(!result.IsSuccess() && result.stdout.Contains(error),"Expected "+error+" got "+result.stdout+result.stderr)
     Check(Read(dst+"/data/catalog.json") == oldCatalog && Read(root+"/server/config.json") == oldServer,"Bad export changed outputs")
+}
+
+fun TestServerSnapshot(raw: String) {
+    // JSON object order is independent of the primary key and row order.
+    let sorted = StableJson(ParseJson(raw,"server"))
+    if let .Some(snapshot) = server.Load(sorted) {
+        if let .Some(row) = snapshot.Get("towers",0) {
+            Check((row.GetInt("damage") ?? 0) == 12,"Server damage")
+        } else { Check(false,"Missing tower") }
+    } else { Check(false,"Server rejected reordered fields") }
+
+    for bad in [
+        raw.Replace("\"format_version\":1","\"format_version\":1,\"format_version\":1"),
+        raw.Replace("\"damage\":12","\"damage\":null"),
+        raw.Replace("\"tower_id\":0","\"tower_id\":99"),
+        raw.Replace("\"id\":1003","\"id\":1002"),
+        raw.Slice(0,raw.Len()-1)
+    ] {
+        Check(bad != raw,"Invalid server test fixture")
+        if let .Some(_) = server.Load(bad) { Check(false,"Invalid server snapshot accepted") }
+    }
+    Println("PASS reordered server JSON, malformed data, duplicate keys and invalid references")
 }
 
 fun Test() {
@@ -24,13 +46,11 @@ fun Test() {
     Write(root+"/game/game.json","{}")
     Write(root+"/export.json","{\"xlsx\":\"input\",\"client\":\"game\",\"server\":\"server\"}")
     Samples(root+"/input","12")
-    let opts = json.JsonValue.Parse("{}")
+    let opts = json.JsonValue.Obj(Map.New())
     let a = Generate(Load(root+"/input",opts))
     Verify(a)
     Check(!a.serverJson.Contains("风塔") && !a.files.GetOr("src/towers.lin","").Contains("audit"),"Target isolation")
-    if let .Some(snapshot) = server.Load(a.serverJson) {
-        if let .Some(row) = snapshot.Get("towers",0) { Check(row.Get("damage").Stringify() == "12","Server damage") } else { Check(false,"Missing tower") }
-    } else { Check(false,"Server reader") }
+    TestServerSnapshot(a.serverJson)
     Publish(a,root+"/game/bin/config",root+"/server")
     Samples(root+"/input","16")
     let b = Generate(Load(root+"/input",opts))
