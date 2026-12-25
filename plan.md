@@ -23,7 +23,7 @@ just export
 - `xlsx` 指向源表根目录，递归读取。默认 `../comm/xlsx`。`client` 指向含 `game.json` 的游戏目录，必须通过文件或命令行指定。`server` 直接指向服务器接收目录，默认 `bin/server`。
 - 配置文件相对路径以文件为基准。命令行参数相对于工具根目录，优先级更高。`--config` 可指定另一份设置。支持绝对路径、中文和空格。
 - 首次准备空白演示环境可执行 `just sample`，它只在没有现有工作簿及设置时创建 Tower 的三份 XLSX 和配置文件。已有数据直接执行 `just export`。
-- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.20.2。根 `justfile` 自动校验和构建工具。Excel 不必启动。
+- Windows 上使用 Just、系统 `tar.exe` 和同级 `godot-lin` 锁定的 Lin 0.21.3。根 `justfile` 自动校验和构建工具。Excel 不必启动。
 
 ```text
 just export --config "E:/plat/godot/data/comm/export.json"

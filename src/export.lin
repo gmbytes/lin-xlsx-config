@@ -97,7 +97,7 @@ fun Generate(tables: List[Table]) -> Output {
     let shared: List[String] = []
     let serverTables: List[String] = []
     let sources: List[String] = []
-    files.Set("lin.toml","[package]\nname = \"cfg\"\nlin = \"=0.20.2\"\nversion = \"0.1.0\"\nentry = \"src\"\n")
+    files.Set("lin.toml","[package]\nname = \"cfg\"\nlin = \"=0.21.3\"\nversion = \"0.1.0\"\nentry = \"src\"\n")
     files.Set("src/reader.lin",Read("runtime/client/reader.lin").Replace("\r",""))
     files.Set("src/tables.lin",EntryCode(tables))
     for t in tables {

@@ -6,9 +6,9 @@
 
 ## 快速体验
 
-当前 [justfile](justfile) 面向 Windows x64。准备 Git、[Just](https://github.com/casey/just) 和系统自带的 `tar.exe`。把本仓库与 `godot-lin` 放在同一级目录。构建会通过框架校验并准备 Lin 0.20.2，首次安装需要联网。导出时无需启动 Excel 或 Godot。
+当前 [justfile](justfile) 面向 Windows x64。准备 Git、[Just](https://github.com/casey/just) 和系统自带的 `tar.exe`。把本仓库与 `godot-lin` 放在同一级目录。构建会通过框架校验并准备 Lin 0.21.3，首次安装需要联网。导出时无需启动 Excel 或 Godot。
 
-**升级到 Lin 0.20.2**　导表工具、生成的 `cfg`、服务端 `server` 和验证程序统一锁定此版本。先同步同级框架，在本目录运行 `just test`，然后按各游戏的设置重新执行 `just export`，重建客户端固定包和服务端。不要把旧的 `bin/config/src` 和新数据混用。
+**升级到 Lin 0.21.3**　导表工具、生成的 `cfg`、服务端 `server` 和验证程序统一锁定此版本。先同步同级框架，在本目录运行 `just test`，然后按各游戏的设置重新执行 `just export`，重建客户端固定包和服务端。不要把旧的 `bin/config/src` 和新数据混用。
 
 已有这两个仓库时，直接进入 `lin-xlsx-config`。从空目录开始可执行以下命令。
 
